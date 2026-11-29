@@ -402,6 +402,47 @@ object Engine {
             ?: error("No Echo-compatible audio stream found")
     }
 
+    /**
+     * Direct stream link(s) for playing [item] inside TubeGrab (no download, no ads).
+     * [height] 0 = audio only. YouTube serves HD as separate video + audio streams, so this can
+     * return two streams that the player merges.
+     */
+    suspend fun playStreams(context: Context, item: VideoItem, height: Int): List<PlayStream> =
+        withContext(Dispatchers.IO) {
+            awaitIdle(context)
+            val fmt = if (height <= 0) "ba[ext=m4a]/ba/b"
+            else "bv*[height<=$height][vcodec^=avc1]+ba[ext=m4a]/bv*[height<=$height]+ba/b[height<=$height]/b"
+            val req = YoutubeDLRequest(item.url).apply {
+                addOption("-f", fmt)
+                addOption("-j")
+                addOption("--no-playlist")
+                if (item.source != SOURCE_YOUTUBE) addOption("--playlist-items", "1")
+                addOption("--no-warnings")
+            }
+            val out = YoutubeDL.getInstance().execute(req).out
+            val line = out.lines().map { it.trim() }.firstOrNull { it.startsWith("{") }
+                ?: error("Couldn't find a playable stream")
+            val root = JSONObject(line)
+            val picked = root.optJSONArray("requested_formats")
+                ?.let { arr -> (0 until arr.length()).mapNotNull { arr.optJSONObject(it) } }
+                ?.takeIf { it.isNotEmpty() }
+                ?: listOf(root)
+            picked.mapNotNull { f ->
+                val url = f.str("url").ifBlank { return@mapNotNull null }
+                val headers = buildMap {
+                    f.optJSONObject("http_headers")?.let { h ->
+                        h.keys().forEach { k -> put(k, h.optString(k)) }
+                    }
+                }
+                PlayStream(
+                    url = url,
+                    headers = headers,
+                    hls = f.str("protocol").contains("m3u8"),
+                    chunkSize = f.optJSONObject("downloader_options")?.optLong("http_chunk_size", 0L) ?: 0L,
+                )
+            }.ifEmpty { error("Couldn't find a playable stream") }
+        }
+
     fun cleanError(e: Throwable): String {
         val msg = e.message ?: e.javaClass.simpleName
         val lines = msg.lines().map { it.trim() }.filter { it.isNotEmpty() }

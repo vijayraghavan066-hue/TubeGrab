@@ -14,6 +14,14 @@ data class VideoItem(
     val source: String = SOURCE_YOUTUBE,
 )
 
+/** One direct media stream for the in-app player. */
+data class PlayStream(
+    val url: String,
+    val headers: Map<String, String>,
+    val hls: Boolean,
+    val chunkSize: Long,   // >0: fetch in pieces of this size (YouTube throttles/blocks big open ranges)
+)
+
 const val SOURCE_YOUTUBE = "YouTube"
 const val SOURCE_ARCHIVE = "Internet Archive"
 const val SOURCE_DAILYMOTION = "Dailymotion"

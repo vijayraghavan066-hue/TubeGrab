@@ -15,7 +15,7 @@ android {
         // CI passes -PbuildNumber=<GitHub run number>; the in-app updater compares against it
         val buildNumber = (project.findProperty("buildNumber") as String?)?.toIntOrNull() ?: 1
         versionCode = buildNumber
-        versionName = "1.3 (build $buildNumber)"
+        versionName = "1.4 (build $buildNumber)"
     }
 
     // yt-dlp ships a Python runtime per CPU type, so build one smaller APK per CPU type
@@ -55,6 +55,9 @@ android {
 
     buildFeatures { compose = true }
 
+    // Media3 marks some player-building APIs as "unstable"; we use them knowingly
+    lint { disable += "UnsafeOptInUsageError" }
+
     // youtubedl-android needs its native libs extracted to disk (= extractNativeLibs="true")
     packaging { jniLibs { useLegacyPackaging = true } }
 }
@@ -78,4 +81,11 @@ dependencies {
 
     implementation("io.coil-kt:coil-compose:2.7.0")
     implementation("androidx.work:work-runtime-ktx:2.10.0")
+
+    // In-app streaming: player, HLS (Dailymotion / live), player UI, background + lock-screen controls
+    val media3 = "1.5.1"
+    implementation("androidx.media3:media3-exoplayer:$media3")
+    implementation("androidx.media3:media3-exoplayer-hls:$media3")
+    implementation("androidx.media3:media3-ui:$media3")
+    implementation("androidx.media3:media3-session:$media3")
 }

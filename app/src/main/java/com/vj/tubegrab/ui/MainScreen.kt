@@ -100,6 +100,9 @@ import com.vj.tubegrab.Updater
 import com.vj.tubegrab.VideoItem
 import com.vj.tubegrab.formatDuration
 import com.vj.tubegrab.formatViews
+import com.vj.tubegrab.player.Playback
+import androidx.compose.runtime.DisposableEffect
+import androidx.media3.common.Player
 
 @Composable
 fun MainScreen(vm: MainViewModel) {
@@ -163,6 +166,7 @@ fun MainScreen(vm: MainViewModel) {
                 }
             }
         },
+        bottomBar = { NowPlayingBar() },
     ) { padding ->
         Box(
             Modifier
@@ -348,7 +352,7 @@ private fun SearchTab(
                         item = item,
                         state = DownloadCenter.latestFor(item.id),
                         onDownload = { f -> vm.download(item, f) },
-                        onOpenVideo = { openUrl(context, item.url) },
+                        onOpenVideo = { Playback.open(context, item) },
                     )
                     HorizontalDivider(Modifier.padding(start = 12.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
                 }
@@ -389,7 +393,84 @@ private fun ResultRow(
             }
             Spacer(Modifier.height(6.dp))
             DownloadControls(state, onDownload)
-            EchoControls(item)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                PlayControls(item)
+                EchoControls(item)
+            }
+        }
+    }
+}
+
+/** "Play" button: stream inside TubeGrab (no ads), as video or audio only. */
+@Composable
+private fun PlayControls(item: VideoItem) {
+    val context = LocalContext.current
+    var open by remember { mutableStateOf(false) }
+    Box {
+        TextButton(
+            onClick = { open = true },
+            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+            modifier = Modifier.height(32.dp),
+        ) { Text("▶ Play", style = MaterialTheme.typography.labelLarge) }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            DropdownMenuItem(
+                text = { Text("Play video") },
+                onClick = {
+                    open = false
+                    Playback.open(context, item, if (Playback.audioOnly) 720 else null)
+                },
+            )
+            DropdownMenuItem(
+                text = { Text("Play audio only (works with screen off)") },
+                onClick = { open = false; Playback.open(context, item, 0) },
+            )
+        }
+    }
+}
+
+/** Bottom bar while something plays in the background: tap to open the player, ✕ to stop. */
+@Composable
+private fun NowPlayingBar() {
+    val context = LocalContext.current
+    val item = Playback.current ?: return
+    val player = remember { Playback.player(context) }
+    var playing by remember { mutableStateOf(player.playWhenReady) }
+    DisposableEffect(player) {
+        val l = object : Player.Listener {
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) { playing = playWhenReady }
+        }
+        player.addListener(l)
+        onDispose { player.removeListener(l) }
+    }
+    Surface(color = MaterialTheme.colorScheme.surfaceVariant) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .clickable { Playback.open(context, item, Playback.quality) }
+                .padding(horizontal = 12.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            AsyncImage(
+                model = item.thumbnail, contentDescription = null, contentScale = ContentScale.Crop,
+                modifier = Modifier.width(64.dp).aspectRatio(16f / 9f).clip(RoundedCornerShape(6.dp)),
+            )
+            Spacer(Modifier.width(10.dp))
+            Column(Modifier.weight(1f)) {
+                Text(item.title, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(
+                    if (Playback.loading) "Loading…" else Playback.error ?: (if (playing) "Playing" else "Paused"),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                )
+            }
+            TextButton(onClick = { if (playing) player.pause() else player.play() }) {
+                Text(if (playing) "Pause" else "Play")
+            }
+            IconButton(onClick = { Playback.stop(context) }) {
+                Icon(Icons.Default.Close, contentDescription = "Stop")
+            }
         }
     }
 }
@@ -602,7 +683,7 @@ private fun DownloadsTab(engine: EngineStatus, onUpdateEngine: () -> Unit, onChe
             LazyColumn(Modifier.weight(1f)) {
                 items(list, key = { it.key }) { s ->
                     Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)) {
-                        Thumbnail(s.item, width = 110, onClick = { openUrl(context, s.item.url) })
+                        Thumbnail(s.item, width = 110, onClick = { Playback.open(context, s.item) })
                         Spacer(Modifier.width(12.dp))
                         Column(Modifier.weight(1f)) {
                             Text(s.item.title, style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)

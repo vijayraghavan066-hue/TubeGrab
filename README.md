@@ -12,6 +12,12 @@ Built with Kotlin + Jetpack Compose on top of [yt-dlp](https://github.com/yt-dlp
   - **MP3 – split into songs:** cuts album or jukebox videos at their chapters into one MP3 per song, in `Music/TubeGrab/<video name>/`. You can play or delete each song from the Downloads tab.
   - M4A audio (fast, no re-encode)
   - MP4 video at 360p / 720p / 1080p
+- **Watch inside the app, no ads:** tap a thumbnail or **▶ Play** to stream right away, no download needed
+  - Pick the quality: Audio only / 360p / 720p / 1080p. It remembers your choice.
+  - **Background play:** keeps playing with the screen off or in another app, with controls in the notification, on the lock screen and on headphones
+  - **Picture-in-picture:** press Home during a video and it shrinks to a floating window
+  - **Resume:** long videos pick up where you stopped
+  - Works for YouTube, Internet Archive and Dailymotion results
 - **Play on Echo Dot:** tap **▶ Echo** on any result to stream its audio on an Amazon Echo via the Tube Grab Alexa skill. You set the skill up once; see [`alexa-skill/README.md`](alexa-skill/README.md).
 - **Progress:** live progress and cancel, with up to 2 downloads at once
 - **Saved to:** `Music/TubeGrab` (audio) and `Movies/TubeGrab` (video), so files show up in your music player and gallery
@@ -24,6 +30,7 @@ Built with Kotlin + Jetpack Compose on top of [yt-dlp](https://github.com/yt-dlp
 - **1.1:** Other sites tab (Internet Archive + Dailymotion), fixed signing key so updates install over the old version
 - **1.2:** In-app updater, plus MP3 split into songs with per-song play and delete
 - **1.3:** ▶ Echo: play on Echo Dot or add to its queue, through the Tube Grab Alexa skill
+- **1.4:** ▶ Play: ad-free in-app streaming with background play, picture-in-picture, quality picker and resume
 
 ## How updates are built
 Every push to `main` runs the GitHub Action, which builds the APKs and publishes a release tagged `build-N`. N is the GitHub run number, and it's also the app's versionCode. The in-app updater compares the two numbers and downloads the APK that matches the phone's CPU.
