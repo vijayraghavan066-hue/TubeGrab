@@ -149,7 +149,7 @@ object Playback {
                 val streams = Engine.playStreams(app, item, height)
                 val source = buildSource(item, streams)
                 p.setMediaSource(source)
-                val resume = startMs ?: savedPosition(app, item)
+                val resume = startMs ?: savedPosition(app, item.id)
                 if (resume > 0) p.seekTo(resume)
                 p.prepare()
                 p.playWhenReady = autoPlay
