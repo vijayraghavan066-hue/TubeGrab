@@ -43,6 +43,16 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.material3.Slider
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.media3.common.C
+import androidx.media3.common.Player
+import com.vj.tubegrab.formatDuration
+import kotlinx.coroutines.delay
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -170,6 +180,7 @@ class PlayerActivity : ComponentActivity() {
                         QualityButton()
                     }
                     VideoArea(Modifier.fillMaxWidth().aspectRatio(16f / 9f))
+                    Controls()
                     Column(
                         Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp)
                     ) {
@@ -251,6 +262,65 @@ class PlayerActivity : ComponentActivity() {
                 ) {
                     Text(err, color = Color.White, style = MaterialTheme.typography.bodyMedium)
                     TextButton(onClick = { Playback.retry(this@PlayerActivity) }) { Text("Retry") }
+                }
+            }
+        }
+    }
+
+    /** Always-visible controls under the video: seek bar, -10s, play/pause, +10s. */
+    @Composable
+    private fun Controls() {
+        val p = remember { Playback.player(this) }
+        var playing by remember { mutableStateOf(p.playWhenReady) }
+        var pos by remember { mutableLongStateOf(0L) }
+        var dur by remember { mutableLongStateOf(0L) }
+        var dragging by remember { mutableStateOf<Float?>(null) }
+        DisposableEffect(p) {
+            val l = object : Player.Listener {
+                override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) { playing = playWhenReady }
+            }
+            p.addListener(l)
+            onDispose { p.removeListener(l) }
+        }
+        LaunchedEffect(p) {
+            while (true) {
+                pos = p.currentPosition.coerceAtLeast(0L)
+                dur = p.duration.takeIf { it != C.TIME_UNSET && it > 0 } ?: 0L
+                delay(500)
+            }
+        }
+        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+            Slider(
+                value = dragging ?: if (dur > 0) pos.toFloat() / dur else 0f,
+                onValueChange = { dragging = it },
+                onValueChangeFinished = {
+                    dragging?.let { if (dur > 0) p.seekTo((it * dur).toLong()) }
+                    dragging = null
+                },
+                enabled = dur > 0,
+            )
+            Row(Modifier.fillMaxWidth()) {
+                val shown = dragging?.let { (it * dur).toLong() } ?: pos
+                Text(formatDuration(shown / 1000).ifEmpty { "0:00" }, color = Color.White.copy(alpha = 0.7f), style = MaterialTheme.typography.bodySmall)
+                Spacer(Modifier.weight(1f))
+                Text(if (dur > 0) formatDuration(dur / 1000) else "", color = Color.White.copy(alpha = 0.7f), style = MaterialTheme.typography.bodySmall)
+            }
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                TextButton(onClick = { p.seekTo((p.currentPosition - 10_000).coerceAtLeast(0)) }) {
+                    Text("⏪ 10s", color = Color.White, style = MaterialTheme.typography.titleMedium)
+                }
+                Spacer(Modifier.width(16.dp))
+                FilledTonalButton(
+                    onClick = { if (playing) p.pause() else { if (p.playbackState == Player.STATE_ENDED) p.seekTo(0); p.play() } },
+                    modifier = Modifier.size(width = 96.dp, height = 56.dp),
+                ) { Text(if (playing) "❚❚" else "▶", style = MaterialTheme.typography.titleLarge) }
+                Spacer(Modifier.width(16.dp))
+                TextButton(onClick = { p.seekTo(p.currentPosition + 10_000) }) {
+                    Text("10s ⏩", color = Color.White, style = MaterialTheme.typography.titleMedium)
                 }
             }
         }
