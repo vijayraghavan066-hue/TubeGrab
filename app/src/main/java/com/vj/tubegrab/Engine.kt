@@ -443,6 +443,43 @@ object Engine {
             }.ifEmpty { error("Couldn't find a playable stream") }
         }
 
+    /** One link a Chromecast can play by itself (video + sound together). */
+    data class CastStream(val url: String, val contentType: String, val label: String)
+
+    /**
+     * Stream for a Chromecast / Google TV. It needs video and sound in ONE stream: HLS (up to
+     * 1080p) when YouTube offers it, otherwise the combined MP4 (YouTube: 360p). IPv4 is forced
+     * because the link is tied to the address that asked for it and the TV uses IPv4.
+     */
+    suspend fun castStream(context: Context, item: VideoItem): CastStream = withContext(Dispatchers.IO) {
+        awaitIdle(context)
+        val req = YoutubeDLRequest(item.url).apply {
+            addOption(
+                "-f",
+                "b[protocol^=m3u8][height<=1080][vcodec!=none][acodec!=none]/" +
+                    "b[ext=mp4][vcodec!=none][acodec!=none]/b[vcodec!=none][acodec!=none]/b"
+            )
+            addOption("-j")
+            addOption("--force-ipv4")
+            addOption("--no-playlist")
+            if (item.source != SOURCE_YOUTUBE) addOption("--playlist-items", "1")
+            addOption("--no-warnings")
+        }
+        val out = YoutubeDL.getInstance().execute(req).out
+        val line = out.lines().map { it.trim() }.firstOrNull { it.startsWith("{") }
+            ?: error("No stream the TV can play")
+        val f = JSONObject(line)
+        val url = f.str("url").ifBlank { error("No stream the TV can play") }
+        val hls = f.str("protocol").contains("m3u8")
+        val h = f.num("height").toInt()
+        val type = when {
+            hls -> "application/x-mpegURL"
+            f.str("ext") == "webm" -> "video/webm"
+            else -> "video/mp4"
+        }
+        CastStream(url, type, if (h > 0) "${h}p" else "video")
+    }
+
     fun cleanError(e: Throwable): String {
         val msg = e.message ?: e.javaClass.simpleName
         val lines = msg.lines().map { it.trim() }.filter { it.isNotEmpty() }

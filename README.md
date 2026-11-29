@@ -18,6 +18,7 @@ Built with Kotlin + Jetpack Compose on top of [yt-dlp](https://github.com/yt-dlp
   - **Picture-in-picture:** press Home during a video and it shrinks to a floating window
   - **Resume:** long videos pick up where you stopped
   - Works for YouTube, Internet Archive and Dailymotion results
+- **Play on TV:** ▶ Play → **📺 Play on TV**, or **📺 TV** in the player, sends the video to a Chromecast, Google TV or any TV with Chromecast built-in on the same Wi-Fi. The TV streams it directly, ad-free. Quality is up to 1080p when YouTube offers a single combined stream, otherwise 360p.
 - **Play on Echo Dot:** tap **▶ Echo** on any result to stream its audio on an Amazon Echo via the Tube Grab Alexa skill. You set the skill up once; see [`alexa-skill/README.md`](alexa-skill/README.md).
 - **Progress:** live progress and cancel, with up to 2 downloads at once
 - **Saved to:** `Music/TubeGrab` (audio) and `Movies/TubeGrab` (video), so files show up in your music player and gallery
@@ -30,7 +31,7 @@ Built with Kotlin + Jetpack Compose on top of [yt-dlp](https://github.com/yt-dlp
 - **1.1:** Other sites tab (Internet Archive + Dailymotion), fixed signing key so updates install over the old version
 - **1.2:** In-app updater, plus MP3 split into songs with per-song play and delete
 - **1.3:** ▶ Echo: play on Echo Dot or add to its queue, through the Tube Grab Alexa skill
-- **1.4:** ▶ Play: ad-free in-app streaming with background play, picture-in-picture, quality picker and resume
+- **1.4:** ▶ Play: ad-free in-app streaming with background play, picture-in-picture, quality picker and resume, plus 📺 Play on TV (Chromecast)
 
 ## How updates are built
 Every push to `main` runs the GitHub Action, which builds the APKs and publishes a release tagged `build-N`. N is the GitHub run number, and it's also the app's versionCode. The in-app updater compares the two numbers and downloads the APK that matches the phone's CPU.

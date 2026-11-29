@@ -101,6 +101,8 @@ import com.vj.tubegrab.VideoItem
 import com.vj.tubegrab.formatDuration
 import com.vj.tubegrab.formatViews
 import com.vj.tubegrab.player.Playback
+import com.vj.tubegrab.player.TvCast
+import com.vj.tubegrab.player.TvPicker
 import androidx.compose.runtime.DisposableEffect
 import androidx.media3.common.Player
 
@@ -109,6 +111,7 @@ fun MainScreen(vm: MainViewModel) {
     val tab = vm.tab
     val engine by vm.engineStatus.collectAsStateWithLifecycle()
     val focus = LocalFocusManager.current
+    TvPicker()
     val active = DownloadCenter.items.count { it.status == DlStatus.Running || it.status == DlStatus.Queued }
 
     Scaffold(
@@ -424,7 +427,20 @@ private fun PlayControls(item: VideoItem) {
                 text = { Text("Play audio only (works with screen off)") },
                 onClick = { open = false; Playback.open(context, item, 0) },
             )
+            DropdownMenuItem(
+                text = { Text("📺 Play on TV (Chromecast)") },
+                onClick = { open = false; TvCast.play(context, item) },
+            )
         }
+    }
+    TvCast.status[item.id]?.let { st ->
+        Text(
+            st,
+            style = MaterialTheme.typography.bodySmall,
+            color = if (st.startsWith("TV:")) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 

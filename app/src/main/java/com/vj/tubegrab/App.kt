@@ -14,6 +14,7 @@ class App : Application() {
         AppSettings.init(this)
         NetworkMonitor.start(this)
         Engine.warmUp(this)
+        com.vj.tubegrab.player.TvCast.init(this)
         // Temporary downloads: delete expired files now and once a day in the background
         ExpiryStore.init(this)
         ExpiryStore.scheduleDailyCleanup(this)

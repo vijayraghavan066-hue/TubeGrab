@@ -91,7 +91,7 @@ class PlayerActivity : ComponentActivity() {
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() = close()
         })
-        setContent { TubeGrabTheme { PlayerScreen() } }
+        setContent { TubeGrabTheme { PlayerScreen(); TvPicker() } }
     }
 
     override fun onStart() {
@@ -177,6 +177,9 @@ class PlayerActivity : ComponentActivity() {
                             "TubeGrab player", color = Color.White,
                             style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f),
                         )
+                        TextButton(onClick = { Playback.current?.let { TvCast.play(this@PlayerActivity, it) } }) {
+                            Text("📺 TV", color = Color.White)
+                        }
                         QualityButton()
                     }
                     VideoArea(Modifier.fillMaxWidth().aspectRatio(16f / 9f))
@@ -204,6 +207,21 @@ class PlayerActivity : ComponentActivity() {
                             OutlinedButton(onClick = { setFullscreen(true) }, enabled = !Playback.audioOnly) {
                                 Text("Full screen", color = Color.White)
                             }
+                        }
+                        val tvItem = TvCast.nowOnTv
+                        if (tvItem != null) {
+                            Spacer(Modifier.height(12.dp))
+                            Text(
+                                "📺 On ${TvCast.deviceName ?: "TV"}: ${tvItem.title}",
+                                color = Color.White, style = MaterialTheme.typography.bodyMedium, maxLines = 2,
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                FilledTonalButton(onClick = { TvCast.togglePause(this@PlayerActivity) }) { Text("Pause / Play on TV") }
+                                OutlinedButton(onClick = { TvCast.disconnect(this@PlayerActivity) }) { Text("Stop TV", color = Color.White) }
+                            }
+                        }
+                        item?.let { TvCast.status[it.id] }?.let { st ->
+                            Text(st, color = Color.White.copy(alpha = 0.8f), style = MaterialTheme.typography.bodySmall)
                         }
                         Spacer(Modifier.height(12.dp))
                         Text(
