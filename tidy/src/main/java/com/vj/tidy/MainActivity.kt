@@ -108,7 +108,8 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         UpdateLog.load(this)
-        AutoUpdate.schedule(this)
+        NetLog.load(this)
+        AutoUpdate.cancelBackgroundChecks(this)
         setContent {
             MaterialTheme(colorScheme = darkColorScheme(primary = Accent, secondary = Color(0xFFFFC857))) {
                 Surface(Modifier.fillMaxSize(), color = Bg) { TidyApp() }
@@ -188,6 +189,14 @@ class TidyVm(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /* Per-app sizes (needs "Usage access") */
+    private val _apps = MutableStateFlow<List<AppSize>>(emptyList())
+    val apps = _apps.asStateFlow()
+
+    fun loadApps() {
+        viewModelScope.launch { _apps.value = StorageMap.appSizes(getApplication()) }
+    }
+
     fun filesRemoved(paths: Set<String>) {
         _fileResult.value = _fileResult.value?.without(paths)?.copy(bin = RecycleBin.list())
     }
@@ -221,9 +230,11 @@ fun TidyApp(vm: TidyVm = viewModel()) {
     var open by remember { mutableStateOf<Category?>(null) }
     var openFiles by remember { mutableStateOf<FileCategory?>(null) }
     var openBin by remember { mutableStateOf(false) }
+    var openMap by remember { mutableStateOf(false) }
     val filesAllowed = remember(refresh) { FileScanner.allowed() }
+    val usageAllowed = remember(refresh) { StorageMap.hasUsageAccess(ctx) }
 
-    LaunchedEffect(Unit) { Updater.check(ctx, silent = true) }
+    LaunchedEffect(usageAllowed) { if (usageAllowed) vm.loadApps() }
     LaunchedEffect(granted) { if (granted && vm.result.value == null) vm.scan() }
     LaunchedEffect(filesAllowed) { if (filesAllowed && vm.fileResult.value == null) vm.scanFiles() }
 
@@ -239,6 +250,10 @@ fun TidyApp(vm: TidyVm = viewModel()) {
         FileReviewScreen(vm, fcat, onBack = { openFiles = null })
         return
     }
+    if (openMap) {
+        StorageMapScreen(vm, filesAllowed, usageAllowed, onBack = { openMap = false })
+        return
+    }
     if (openBin) {
         BackHandler { openBin = false }
         BinScreen(vm, onBack = { openBin = false })
@@ -251,6 +266,7 @@ fun TidyApp(vm: TidyVm = viewModel()) {
     ) {
         Text("🧹 Phone Tidy", fontSize = 26.sp, fontWeight = FontWeight.Bold, color = Color.White)
         UpdateBar(onUpdate = { r -> scope.launch { Updater.download(ctx, r) } })
+        MapCard(vm) { openMap = true }
 
         if (!granted) {
             PermissionCard(asked) {
@@ -266,10 +282,9 @@ fun TidyApp(vm: TidyVm = viewModel()) {
         FilesSection(vm, filesAllowed, onOpen = { openFiles = it }, onBin = { openBin = true })
 
         HorizontalDivider()
-        AutoUpdateSection()
-        TextButton(onClick = { scope.launch { Updater.check(ctx, silent = false) } }) {
-            Text("Check app update · ${Updater.currentVersionName(ctx)}")
-        }
+        PrivacySection()
+        HorizontalDivider()
+        UpdatesSection(onCheck = { scope.launch { Updater.check(ctx, silent = false) } })
     }
 }
 
@@ -297,8 +312,6 @@ private fun HomeContent(vm: TidyVm, onOpen: (Category) -> Unit) {
     val result by vm.result.collectAsState()
     val blur by vm.blurLevel.collectAsState()
 
-    StorageCard(result)
-
     when (val p = phase) {
         is Phase.Scanning -> Card(colors = CardDefaults.cardColors(containerColor = CardBg)) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -313,11 +326,16 @@ private fun HomeContent(vm: TidyVm, onOpen: (Category) -> Unit) {
 
     val r = result
     if (r != null) {
-        val total = Category.entries.filter { it.preselect }.sumOf { r.savings(it, blur) }
+        val junk = Category.entries.filter { it.preselect }.sumOf { r.savings(it, blur) }
+        val review = Category.entries.filter { !it.preselect }.sumOf { r.savings(it, blur) }
         if (phase is Phase.Done) {
             Text(
-                if (total > 0) "✨ About ${total.prettySize()} of junk found" else "✨ Looking tidy!",
-                color = Accent, fontWeight = FontWeight.Bold, fontSize = 18.sp
+                "📸 Photos ${r.images.sumOf { it.size }.prettySize()} (${num(r.images.size)}) · Videos ${r.videos.sumOf { it.size }.prettySize()} (${num(r.videos.size)})",
+                color = Color.LightGray, fontSize = 13.sp
+            )
+            Text(
+                "✨ ${junk.prettySize()} junk ready to clean · ${review.prettySize()} more to review",
+                color = Accent, fontWeight = FontWeight.Bold, fontSize = 16.sp
             )
         }
         Category.entries.forEach { cat ->
@@ -547,27 +565,34 @@ private fun Thumb(m: Media, modifier: Modifier) {
 /* ----------------------------- Updates ----------------------------- */
 
 @Composable
-private fun AutoUpdateSection() {
+private fun PrivacySection() {
+    val log by NetLog.items.collectAsState()
+    Text("🔒 Privacy", fontWeight = FontWeight.Bold, color = Color.White)
+    Text(
+        "Everything Phone Tidy looks at — photos, files, folder sizes, app sizes — is processed on this phone only. " +
+            "No analytics, no ads, no third-party AI or tracking code. Nothing is uploaded or shared.\n" +
+            "The only time it goes online is when you tap \"Check for update\", and then it only talks to GitHub.",
+        fontSize = 13.sp, color = Color.LightGray
+    )
+    Text("Network activity (every connection this app has made):", fontSize = 13.sp, color = Color.Gray)
+    if (log.isEmpty()) Text("None yet", color = Color.LightGray, fontSize = 12.sp)
+    log.take(5).forEach { Text(it, color = Color.LightGray, fontSize = 12.sp) }
+}
+
+@Composable
+private fun UpdatesSection(onCheck: () -> Unit) {
     val ctx = LocalContext.current
     var refresh by remember { mutableIntStateOf(0) }
     RefreshOnResume { refresh++ }
-    val askNotif = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { refresh++ }
     val installOk = remember(refresh) { ctx.packageManager.canRequestPackageInstalls() }
-    val notifOk = remember(refresh) { Build.VERSION.SDK_INT < 33 || Perms.has(ctx, Manifest.permission.POST_NOTIFICATIONS) }
-    val log by UpdateLog.items.collectAsState()
-
-    Text("Auto-update", fontWeight = FontWeight.Bold, color = Color.White)
+    Text("Updates", fontWeight = FontWeight.Bold, color = Color.White)
+    Text("Manual only — nothing checks in the background.", fontSize = 13.sp, color = Color.Gray)
     Check("Allow Phone Tidy to install its own updates", installOk) {
         ctx.startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${ctx.packageName}")))
     }
-    Check("Notifications (for \"update ready\" if Android wants a tap)", notifOk) {
-        if (Build.VERSION.SDK_INT >= 33) askNotif.launch(Manifest.permission.POST_NOTIFICATIONS)
+    OutlinedButton(onClick = onCheck, modifier = Modifier.fillMaxWidth()) {
+        Text("Check for update · ${Updater.currentVersionName(ctx)}")
     }
-    Text(
-        "Checks for new versions every 6 hours in the background and installs them. The first update needs one tap on Update; after that they install by themselves (Android 12+).",
-        fontSize = 13.sp, color = Color.Gray
-    )
-    log.take(3).forEach { Text(it, color = Color.LightGray, fontSize = 12.sp) }
 }
 
 @Composable
@@ -616,7 +641,7 @@ private fun RefreshOnResume(onResume: () -> Unit) {
     val latest by rememberUpdatedState(onResume)
     DisposableEffect(owner) {
         val obs = LifecycleEventObserver { _, e ->
-            if (e == Lifecycle.Event.ON_RESUME) { UpdateLog.load(ctx); latest() }
+            if (e == Lifecycle.Event.ON_RESUME) { NetLog.load(ctx); latest() }
         }
         owner.lifecycle.addObserver(obs)
         onDispose { owner.lifecycle.removeObserver(obs) }

@@ -16,7 +16,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 
 /**
- * Play-Store-style self updater.
+ * Manual updater (runs only when you tap "Check for update"). Talks to github.com only.
  * Every push to GitHub builds a release tagged "build-N" (N = build number = versionCode).
  * The app compares N with its own versionCode, downloads the APK for this phone's CPU,
  * and hands it to Android's installer (one tap to confirm).
@@ -55,7 +55,9 @@ object Updater {
         if (s is State.Checking || s is State.Downloading) return@withContext
         if (!silent) _state.value = State.Checking
         try {
-            val conn = URL("https://api.github.com/repos/$REPO/releases/latest").openConnection() as HttpURLConnection
+            val api = "https://api.github.com/repos/$REPO/releases/latest"
+            NetLog.add(context, "Update check → api.github.com")
+            val conn = URL(api).openConnection() as HttpURLConnection
             conn.connectTimeout = 8000
             conn.readTimeout = 10000
             conn.setRequestProperty("Accept", "application/vnd.github+json")
@@ -93,6 +95,7 @@ object Updater {
         val dir = File(context.cacheDir, "update").apply { deleteRecursively(); mkdirs() }
         val out = File(dir, "PhoneTidy-build-${release.build}.apk")
         try {
+            NetLog.add(context, "Update download → github.com (build ${release.build})")
             var url = URL(release.apkUrl)
             var conn: HttpURLConnection
             // Follow GitHub's redirect to its file host manually (works across hosts reliably)
@@ -108,6 +111,8 @@ object Updater {
                     val next = conn.getHeaderField("Location") ?: error("Bad redirect")
                     conn.disconnect()
                     url = URL(url, next)
+                    // Only ever talk to GitHub (release files are served from githubusercontent.com)
+                    if (!(url.host.endsWith("github.com") || url.host.endsWith("githubusercontent.com"))) error("Unexpected host ${url.host}")
                     continue
                 }
                 if (code !in 200..299) error("Download failed: HTTP $code")

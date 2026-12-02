@@ -16,9 +16,7 @@ android {
         // Same build number as the rest of the repo (CI passes -PbuildNumber)
         val buildNumber = (project.findProperty("buildNumber") as String?)?.toIntOrNull() ?: 1
         versionCode = buildNumber
-        versionName = "1.1 (build $buildNumber)"
-        // ML Kit ships native code; phones only need the ARM builds
-        ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
+        versionName = "1.2 (build $buildNumber)"
     }
 
     // Signing key comes from GitHub secrets and is never stored in this repo (README → "Signing key").
@@ -68,10 +66,8 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.7")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.7")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
-    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-play-services:1.9.0")
     implementation("androidx.work:work-runtime-ktx:2.10.0")
     implementation("androidx.exifinterface:exifinterface:1.3.7")
 
-    // On-device AI: face + eyes-open detection to pick the best shot (no internet, nothing uploaded)
-    implementation("com.google.mlkit:face-detection:16.1.7")
+    // No analytics, ads or third-party AI SDKs: all photo/file analysis is our own code + Android's built-in APIs.
 }

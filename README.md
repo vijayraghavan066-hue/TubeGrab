@@ -117,11 +117,11 @@ the background (no need to open the app), downloads it and installs it. The firs
 notification appears. It never updates in the middle of opening the gate.
 
 ## 🧹 Phone Tidy
-Cleans up photos and videos with on-device AI. Nothing is uploaded. Android 11+.
+Maps and cleans up phone storage. All analysis runs on the phone: no analytics, ads, or third-party AI/tracking SDKs. Android 11+.
 
 - **Duplicates & similar shots:** groups near-identical photos (copies, re-saves, WhatsApp versions, bursts). The AI picks
-  the one to keep (★): sharpest, best exposure, highest resolution, original over WhatsApp copy, and, using Google's
-  ML Kit face model, **everyone's eyes open** and smiling. The rest are pre-selected.
+  the one to keep (★): sharpest, best exposure, highest resolution, original over WhatsApp copy, and clear faces with
+  open eyes (Android's built-in face detector, offline). The rest are pre-selected.
 - **Blurry photos:** edge-sharpness check with Low / Medium / High sensitivity.
 - **Dark & pocket shots:** almost-black accidental photos.
 - **Screenshots** (oldest first), **WhatsApp media** and **Large videos** (over 50 MB), biggest first. Nothing is pre-selected.
@@ -129,8 +129,7 @@ Cleans up photos and videos with on-device AI. Nothing is uploaded. Android 11+.
 - **Safe delete:** everything goes to Android's trash through the system confirm dialog, and you can restore it for 30 days.
   Tap a tile to select it; long-press to view it full size.
 - **Fast rescans:** each photo's analysis is cached, so later scans only check new photos.
-- **Auto-update:** same as Gate Remote: checks every 6 hours in the background, the first update needs one tap, and later
-  ones install silently on Android 12+. It never updates in the middle of a scan.
+- **Updates (1.2): manual only.** "Check for update" talks to GitHub only; nothing runs in the background.
 
 **All files (1.1):** with "All files access" turned on, it also scans every folder (Android/data and /obb are locked by Android):
 - **Old app installers (APK)**, pre-selected · **Old downloads** (Download, over 30 days old) · **Big files** (over 100 MB, any type)
@@ -141,6 +140,18 @@ Cleans up photos and videos with on-device AI. Nothing is uploaded. Android 11+.
 - Other apps' caches can't be cleared by any app on Android 11+; use Settings → Apps for that.
 
 **Planned:** AI tags (documents, receipts, memes) with search by text in photos, and Google Drive backup.
+
+**Storage map (1.2):** where all the used space goes: apps, photos, videos, audio, documents, APKs, archives, hidden app
+files, other files and Android system.
+- **Apps:** each app's size, data and cache, biggest first. Tap one to open its Android page and clear its cache. Needs
+  "Usage access", which only reports sizes and can't read app data.
+- **Folders:** browse every folder, hidden ones included, sorted by size with % bars and file counts; long-press a file to
+  open it. Android/data and /obb are locked by Android and show as 🔒 (that space is counted under Apps).
+- **Biggest:** the 300 largest files on the phone.
+
+**Privacy (1.2):** no analytics, ads, or third-party AI/tracking code (ML Kit was removed). The app's only network use is
+the manual update check to GitHub, and the in-app **Network activity** list shows every connection it has made.
+
 ## 🔐 Signing key
 All apps in this repo are signed with one private key that lives **only** in the repo's encrypted secrets
 (Settings → Secrets and variables → Actions): `SIGNING_KEY_B64` (the keystore, base64) and `SIGNING_KEY_PASSWORD`.

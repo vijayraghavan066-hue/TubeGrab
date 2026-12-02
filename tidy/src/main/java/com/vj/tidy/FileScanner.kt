@@ -17,6 +17,7 @@ data class FileItem(
     val name: String,
     val size: Long,
     val modified: Long,   // ms
+    val hidden: Boolean = false, // inside a hidden folder (app internals) — mapped, never offered for cleanup
 ) {
     val file get() = File(path)
     val ext get() = name.substringAfterLast('.', "").lowercase()
@@ -31,6 +32,28 @@ data class FileItem(
         val APK_EXT = setOf("apk", "apks", "xapk", "apkm")
         val ARCHIVE_EXT = setOf("zip", "rar", "7z", "tar", "gz")
         val DOC_EXT = setOf("pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "txt", "csv")
+    }
+}
+
+/** One folder in the storage map. Sizes include everything inside, sub-folders too. */
+class DirNode(val path: String, val name: String, val hidden: Boolean) {
+    var size = 0L
+    var fileCount = 0
+    /** Android won't let any app look inside (Android/data, Android/obb) — counted under Apps instead. */
+    var locked = false
+    var anyLocked = false
+    val dirs = ArrayList<DirNode>()
+    val files = ArrayList<FileItem>()
+
+    fun sort() {
+        dirs.sortByDescending { it.size }
+        files.sortByDescending { it.size }
+        dirs.forEach { it.sort() }
+    }
+
+    fun allFiles(): Sequence<FileItem> = sequence {
+        yieldAll(files)
+        dirs.forEach { yieldAll(it.allFiles()) }
     }
 }
 
@@ -53,6 +76,7 @@ enum class FileCategory(val emoji: String, val title: String, val help: String, 
 }
 
 data class FileScanResult(
+    val tree: DirNode,
     val files: List<FileItem>,
     val dupGroups: List<FileGroup>,
     val emptyDirs: List<FileItem>,
@@ -114,42 +138,66 @@ object FileScanner {
             progress("Listing files…", 0f)
             val files = ArrayList<FileItem>()
             val empty = ArrayList<FileItem>()
-            walk(root, files, empty, depth = 0) { n -> if (n % 500 == 0) progress("Listing files… ${"%,d".format(n)}", 0.05f) }
+            var seen = 0
+            val tree = walk(root, 0, false, files, empty) {
+                if (++seen % 500 == 0) progress("Mapping files… ${"%,d".format(seen)}", 0.05f)
+            }
+            tree.sort()
 
             progress("Checking for duplicate files…", 0.4f)
             val groups = duplicates(files) { f -> progress("Checking for duplicate files…", 0.4f + 0.6f * f) }
             progress("Done", 1f)
-            FileScanResult(files, groups, empty, RecycleBin.list())
+            FileScanResult(tree, files, groups, empty, RecycleBin.list())
         } finally {
             busy = false
         }
     }
 
-    /** Returns true if the folder has no files anywhere inside it. */
-    private suspend fun walk(dir: File, out: MutableList<FileItem>, empty: MutableList<FileItem>, depth: Int, tick: (Int) -> Unit): Boolean {
+    /**
+     * Maps one folder (and everything under it). Visible files also go to [out] for the cleanup lists;
+     * files in hidden folders are only mapped. Empty, visible folders go to [empty].
+     */
+    private suspend fun walk(
+        dir: File, depth: Int, hidden: Boolean,
+        out: MutableList<FileItem>, empty: MutableList<FileItem>, tick: () -> Unit,
+    ): DirNode {
         coroutineContext.ensureActive()
-        val kids = dir.listFiles() ?: return false // unreadable (e.g. Android/data) — treat as not empty
-        var hasFiles = false
+        val node = DirNode(dir.path, dir.name, hidden)
+        // Android/data and Android/obb are locked by Android 11+ for every app
+        val inAndroid = dir.parentFile?.path == File(root, "Android").path
+        val kids = if (inAndroid && (dir.name == "data" || dir.name == "obb")) null else dir.listFiles()
+        if (kids == null) {
+            node.locked = true
+            node.anyLocked = true
+            return node
+        }
         for (k in kids) {
             if (k.isDirectory) {
-                // Skip hidden folders (app internals, our own recycle bin) and Android/data|obb (locked by Android)
-                if (k.name.startsWith(".")) { hasFiles = true; continue }
-                if (depth == 1 && dir.name == "Android" && (k.name == "data" || k.name == "obb")) { hasFiles = true; continue }
-                val sub = walk(k, out, empty, depth + 1, tick)
-                if (sub && !(depth == 0 && k.name in PROTECTED_DIRS)) {
+                val childHidden = hidden || k.name.startsWith(".")
+                val sub = walk(k, depth + 1, childHidden, out, empty, tick)
+                node.dirs += sub
+                node.size += sub.size
+                node.fileCount += sub.fileCount
+                if (sub.anyLocked) node.anyLocked = true
+                val removable = !childHidden && sub.fileCount == 0 && !sub.anyLocked &&
+                    !(depth == 0 && (k.name in PROTECTED_DIRS)) &&
+                    !k.path.startsWith(File(root, "Android").path) // never touch anything under Android/
+                if (removable) {
                     // Only list the top-most empty folder, not each empty folder inside it
                     empty.removeAll { it.path.startsWith(k.path + "/") }
                     empty += FileItem(k.path, k.name + "/", 0L, k.lastModified())
                 }
-                if (!sub) hasFiles = true
             } else {
-                hasFiles = true
-                if (k.name.startsWith(".")) continue // .nomedia and other hidden markers
-                out += FileItem(k.path, k.name, k.length(), k.lastModified())
-                tick(out.size)
+                val fileHidden = hidden || k.name.startsWith(".")
+                val item = FileItem(k.path, k.name, k.length(), k.lastModified(), fileHidden)
+                node.files += item
+                node.size += item.size
+                node.fileCount++
+                if (!fileHidden) out += item
+                tick()
             }
         }
-        return !hasFiles
+        return node
     }
 
     /**

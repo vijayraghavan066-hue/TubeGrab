@@ -33,6 +33,25 @@ object UpdateLog {
     }
 }
 
+/** Every internet connection the app makes is listed here (shown under Privacy). */
+object NetLog {
+    private const val PREFS = "netlog"
+    private val _items = MutableStateFlow<List<String>>(emptyList())
+    val items: StateFlow<List<String>> = _items.asStateFlow()
+
+    fun load(c: Context) {
+        _items.value = c.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getString("lines", "").orEmpty().split('\n').filter { it.isNotBlank() }
+    }
+
+    fun add(c: Context, line: String) {
+        val stamp = SimpleDateFormat("MMM d, h:mm a", Locale.US).format(Date())
+        val next = (listOf("$stamp  $line") + _items.value).take(30)
+        _items.value = next
+        c.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString("lines", next.joinToString("\n")).apply()
+    }
+}
+
 fun Long.prettySize(): String = when {
     this >= 1L shl 30 -> String.format(Locale.US, "%.1f GB", this / (1L shl 30).toDouble())
     this >= 1L shl 20 -> String.format(Locale.US, "%.0f MB", this / (1L shl 20).toDouble())

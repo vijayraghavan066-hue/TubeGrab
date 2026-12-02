@@ -5,10 +5,10 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
 import androidx.exifinterface.media.ExifInterface
-import com.google.mlkit.vision.common.InputImage
-import com.google.mlkit.vision.face.FaceDetection
-import com.google.mlkit.vision.face.FaceDetectorOptions
-import kotlinx.coroutines.tasks.await
+import android.graphics.Canvas
+import android.graphics.Matrix
+import android.graphics.PointF
+import android.media.FaceDetector
 import kotlin.math.abs
 import kotlin.math.ln
 import kotlin.math.max
@@ -128,38 +128,63 @@ object ImageAi {
 
     // ---------------- AI best-shot picker ----------------
 
-    private val faces by lazy {
-        FaceDetection.getClient(
-            FaceDetectorOptions.Builder()
-                .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_FAST)
-                .setClassificationMode(FaceDetectorOptions.CLASSIFICATION_MODE_ALL) // eyes open + smiling
-                .setMinFaceSize(0.08f)
-                .build()
-        )
-    }
-
     /**
-     * 0 when there are no faces. Otherwise ~0..1.3: rewards everyone's eyes being open, plus a bit for smiles.
-     * Uses Google's on-device ML Kit face model.
+     * 0 when there are no faces. Otherwise ~0..1.3: how clearly faces were found, plus how much
+     * detail is around the eyes (open eyes show more edges than closed ones).
+     * Uses Android's own built-in face detector — runs on this phone, no internet, no third-party code.
      */
-    suspend fun faceScore(c: Context, m: Media): Float {
-        val bmp = decode(c, m.uri, 720) ?: return 0f
+    fun faceScore(c: Context, m: Media): Float {
+        val src = decode(c, m.uri, 720) ?: return 0f
+        var bmp: Bitmap? = null
         return try {
             val rotation = runCatching {
                 c.contentResolver.openInputStream(m.uri)?.use { ExifInterface(it).rotationDegrees } ?: 0
             }.getOrDefault(0)
-            val found = faces.process(InputImage.fromBitmap(bmp, rotation)).await()
-            if (found.isEmpty()) 0f
-            else found.map { f ->
-                val eyes = min(f.leftEyeOpenProbability ?: 0.5f, f.rightEyeOpenProbability ?: 0.5f)
-                val smile = f.smilingProbability ?: 0f
-                eyes + 0.3f * smile
+            val upright = if (rotation != 0) {
+                Bitmap.createBitmap(src, 0, 0, src.width, src.height, Matrix().apply { postRotate(rotation.toFloat()) }, true)
+            } else src
+            // FaceDetector needs RGB_565 and an even width
+            val w = upright.width and 1.inv()
+            val b565 = Bitmap.createBitmap(w, upright.height, Bitmap.Config.RGB_565).also { b ->
+                Canvas(b).drawBitmap(upright, 0f, 0f, null)
+            }
+            bmp = b565
+            if (upright !== src) upright.recycle()
+            val found = arrayOfNulls<FaceDetector.Face>(MAX_FACES)
+            val n = FaceDetector(b565.width, b565.height, MAX_FACES).findFaces(b565, found)
+            if (n <= 0) 0f
+            else (0 until n).mapNotNull { found[it] }.map { f ->
+                val eyes = eyeDetail(b565, f)
+                f.confidence() + 0.3f * min(1f, ln(1f + eyes) / 6f)
             }.average().toFloat()
         } catch (e: Exception) {
             0f
         } finally {
-            bmp.recycle()
+            src.recycle()
+            bmp?.recycle()
         }
+    }
+
+    private const val MAX_FACES = 8
+
+    /** Edge strength in the strip across both eyes. */
+    private fun eyeDetail(b: Bitmap, f: FaceDetector.Face): Float {
+        val mid = PointF().also { f.getMidPoint(it) }
+        val d = f.eyesDistance()
+        val x0 = (mid.x - d).toInt().coerceIn(0, b.width - 1)
+        val x1 = (mid.x + d).toInt().coerceIn(x0 + 1, b.width)
+        val y0 = (mid.y - d * 0.25f).toInt().coerceIn(0, b.height - 1)
+        val y1 = (mid.y + d * 0.25f).toInt().coerceIn(y0 + 1, b.height)
+        val w = x1 - x0
+        val h = y1 - y0
+        if (w < 3 || h < 3) return 0f
+        val px = IntArray(w * h)
+        b.getPixels(px, 0, w, x0, y0, w, h)
+        val g = FloatArray(px.size) { i ->
+            val p = px[i]
+            0.299f * ((p shr 16) and 0xFF) + 0.587f * ((p shr 8) and 0xFF) + 0.114f * (p and 0xFF)
+        }
+        return laplacianVariance(g, w, h)
     }
 
     /** Quality without faces: sharpness, good exposure, resolution; originals beat WhatsApp copies. */

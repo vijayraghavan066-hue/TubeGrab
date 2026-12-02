@@ -11,24 +11,13 @@ import android.content.pm.PackageInstaller
 import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
-import androidx.work.Constraints
-import androidx.work.CoroutineWorker
-import androidx.work.ExistingPeriodicWorkPolicy
-import androidx.work.NetworkType
-import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
-import androidx.work.WorkerParameters
 import java.io.File
-import java.util.concurrent.TimeUnit
 
 /**
- * Auto-update: every few hours (in the background, no need to open the app) check GitHub for a
- * newer build, download it and install it.
- *
- * Android rules for apps installed outside the Play Store:
- *  - The FIRST update needs one tap on "Update" (Android asks because a file manager installed the app).
- *  - After that, Phone Tidy is its own installer, so on Android 12+ later updates install silently.
- *  - If Android still wants a tap, you get a notification "Phone Tidy update ready – tap to install".
+ * Installs a downloaded update through Android's PackageInstaller (so after the first one,
+ * updates can install without an extra prompt on Android 12+). Checks only happen when you tap
+ * "Check for update" — nothing runs in the background.
  */
 object AutoUpdate {
     private const val WORK = "tidy-auto-update"
@@ -38,26 +27,12 @@ object AutoUpdate {
     /** Set while the app is on screen, so the install prompt can open directly. */
     @Volatile var appVisible = false
 
-    fun schedule(c: Context) {
-        val req = PeriodicWorkRequestBuilder<Worker>(6, TimeUnit.HOURS)
-            .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
-            .build()
-        WorkManager.getInstance(c).enqueueUniquePeriodicWork(WORK, ExistingPeriodicWorkPolicy.KEEP, req)
-    }
-
-    class Worker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, params) {
-        override suspend fun doWork(): Result {
-            val c = applicationContext
-            // Never restart the app in the middle of a scan
-            if (Scanner.busy || FileScanner.busy) return Result.retry()
-            Updater.check(c, silent = true)
-            val available = Updater.state.value as? Updater.State.Available ?: return Result.success()
-            Updater.download(c, available.release)
-            val ready = Updater.state.value as? Updater.State.ReadyToInstall ?: return Result.retry()
-            UpdateLog.add(c, "⬆️ Installing update build ${ready.release.build}")
-            install(c, ready.file)
-            return Result.success()
-        }
+    /**
+     * Updates are manual now (tap "Check for update"). Older versions scheduled a background check
+     * every 6 hours; this cancels that job on phones that still have it.
+     */
+    fun cancelBackgroundChecks(c: Context) {
+        runCatching { WorkManager.getInstance(c).cancelUniqueWork(WORK) }
     }
 
     /** Installs through PackageInstaller so later updates can be silent (Android 12+). */
