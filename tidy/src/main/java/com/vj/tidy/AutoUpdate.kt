@@ -49,7 +49,7 @@ object AutoUpdate {
         override suspend fun doWork(): Result {
             val c = applicationContext
             // Never restart the app in the middle of a scan
-            if (Scanner.busy) return Result.retry()
+            if (Scanner.busy || FileScanner.busy) return Result.retry()
             Updater.check(c, silent = true)
             val available = Updater.state.value as? Updater.State.Available ?: return Result.success()
             Updater.download(c, available.release)

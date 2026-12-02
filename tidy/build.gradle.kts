@@ -16,7 +16,7 @@ android {
         // Same build number as the rest of the repo (CI passes -PbuildNumber)
         val buildNumber = (project.findProperty("buildNumber") as String?)?.toIntOrNull() ?: 1
         versionCode = buildNumber
-        versionName = "1.0 (build $buildNumber)"
+        versionName = "1.1 (build $buildNumber)"
         // ML Kit ships native code; phones only need the ARM builds
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
     }

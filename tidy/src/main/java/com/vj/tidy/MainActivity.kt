@@ -165,6 +165,39 @@ class TidyVm(app: Application) : AndroidViewModel(app) {
     fun removed(ids: Set<Long>) {
         _result.value = _result.value?.without(ids)
     }
+
+    /* All-files scan (needs "All files access") */
+    private val _filePhase = MutableStateFlow<Phase>(Phase.Idle)
+    val filePhase = _filePhase.asStateFlow()
+    private val _fileResult = MutableStateFlow<FileScanResult?>(null)
+    val fileResult = _fileResult.asStateFlow()
+    private var fileJob: Job? = null
+
+    fun scanFiles() {
+        if (fileJob?.isActive == true || !FileScanner.allowed()) return
+        fileJob = viewModelScope.launch {
+            try {
+                _filePhase.value = Phase.Scanning("Starting…", 0f)
+                _fileResult.value = FileScanner.scan(getApplication()) { text, f -> _filePhase.value = Phase.Scanning(text, f) }
+                _filePhase.value = Phase.Done
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _filePhase.value = Phase.Error("File scan failed: ${e.message}")
+            }
+        }
+    }
+
+    fun filesRemoved(paths: Set<String>) {
+        _fileResult.value = _fileResult.value?.without(paths)?.copy(bin = RecycleBin.list())
+    }
+
+    fun refreshBin() {
+        viewModelScope.launch {
+            val bin = withContext(Dispatchers.IO) { RecycleBin.list() }
+            _fileResult.value = _fileResult.value?.copy(bin = bin)
+        }
+    }
 }
 
 private fun mediaPermissions(): Array<String> =
@@ -186,14 +219,29 @@ fun TidyApp(vm: TidyVm = viewModel()) {
         refresh++
     }
     var open by remember { mutableStateOf<Category?>(null) }
+    var openFiles by remember { mutableStateOf<FileCategory?>(null) }
+    var openBin by remember { mutableStateOf(false) }
+    val filesAllowed = remember(refresh) { FileScanner.allowed() }
 
     LaunchedEffect(Unit) { Updater.check(ctx, silent = true) }
     LaunchedEffect(granted) { if (granted && vm.result.value == null) vm.scan() }
+    LaunchedEffect(filesAllowed) { if (filesAllowed && vm.fileResult.value == null) vm.scanFiles() }
 
     val cat = open
     if (cat != null) {
         BackHandler { open = null }
         ReviewScreen(vm, cat, onBack = { open = null })
+        return
+    }
+    val fcat = openFiles
+    if (fcat != null) {
+        BackHandler { openFiles = null }
+        FileReviewScreen(vm, fcat, onBack = { openFiles = null })
+        return
+    }
+    if (openBin) {
+        BackHandler { openBin = false }
+        BinScreen(vm, onBack = { openBin = false })
         return
     }
 
@@ -213,6 +261,9 @@ fun TidyApp(vm: TidyVm = viewModel()) {
         } else {
             HomeContent(vm) { open = it }
         }
+
+        HorizontalDivider()
+        FilesSection(vm, filesAllowed, onOpen = { openFiles = it }, onBin = { openBin = true })
 
         HorizontalDivider()
         AutoUpdateSection()

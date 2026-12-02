@@ -132,6 +132,14 @@ Cleans up photos and videos with on-device AI. Nothing is uploaded. Android 11+.
 - **Auto-update:** same as Gate Remote: checks every 6 hours in the background, the first update needs one tap, and later
   ones install silently on Android 12+. It never updates in the middle of a scan.
 
+**All files (1.1):** with "All files access" turned on, it also scans every folder (Android/data and /obb are locked by Android):
+- **Old app installers (APK)**, pre-selected · **Old downloads** (Download, over 30 days old) · **Big files** (over 100 MB, any type)
+- **Duplicate files:** exact copies of documents, music, zips and other files (same SHA-256). The oldest copy is kept.
+- **WhatsApp voice notes, audio & docs** · **Empty folders** (standard folders like DCIM and Download are never offered)
+- **Recycle bin:** cleaned-up files move to a hidden `.PhoneTidyBin` folder, where you can restore them for 30 days; then
+  they're deleted for good. Long-press a file to open it.
+- Other apps' caches can't be cleared by any app on Android 11+; use Settings → Apps for that.
+
 **Planned:** AI tags (documents, receipts, memes) with search by text in photos, and Google Drive backup.
 ## 🔐 Signing key
 All apps in this repo are signed with one private key that lives **only** in the repo's encrypted secrets
