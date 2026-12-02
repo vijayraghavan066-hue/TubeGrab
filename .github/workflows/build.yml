@@ -37,7 +37,16 @@ jobs:
           VJ_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
         run: |
           chmod +x gradlew
-          ./gradlew assembleRelease -PbuildNumber=${{ github.run_number }} --stacktrace
+          set -o pipefail
+          ./gradlew assembleRelease -PbuildNumber=${{ github.run_number }} 2>&1 | tee build.log
+
+      # Show compile errors as annotations (readable without opening the log)
+      - name: Report build errors
+        if: failure()
+        run: |
+          grep -E "^e: |error: |\* What went wrong" -A2 build.log | head -40 | while IFS= read -r line; do
+            [ -n "$line" ] && echo "::error::${line:0:300}"
+          done || true
 
       # Key rotation: the apps used to be signed with an old key that was public in this repo.
       # Each APK carries a proof, signed by the old key, that the new key replaces it. Phones on
