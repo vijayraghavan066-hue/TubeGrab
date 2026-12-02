@@ -76,12 +76,12 @@ object AutoUpdate {
         }
     }
 
-    /** Logs "Updated" after any update and makes sure the background checks keep running. */
+    /** Logs "Updated" after any update, and stops the old background checks right away. */
     class UpdatedReceiver : BroadcastReceiver() {
         override fun onReceive(c: Context, intent: Intent) {
             if (intent.action != Intent.ACTION_MY_PACKAGE_REPLACED) return
             UpdateLog.add(c, "✅ Updated to ${Updater.currentVersionName(c)}")
-            schedule(c)
+            cancelBackgroundChecks(c)
             NotificationManagerCompat.from(c).cancel(NOTE_ID)
         }
     }
