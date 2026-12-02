@@ -109,6 +109,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         UpdateLog.load(this)
         NetLog.load(this)
+        CloudAccounts.load(this)
         AutoUpdate.cancelBackgroundChecks(this)
         setContent {
             MaterialTheme(colorScheme = darkColorScheme(primary = Accent, secondary = Color(0xFFFFC857))) {
@@ -189,6 +190,70 @@ class TidyVm(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /* Cloud copies (read-only) */
+    private val _cloudPhase = MutableStateFlow<Phase>(Phase.Idle)
+    val cloudPhase = _cloudPhase.asStateFlow()
+    private val _cloudMatches = MutableStateFlow<List<CloudMatch>?>(null)
+    val cloudMatches = _cloudMatches.asStateFlow()
+    private var cloudJob: Job? = null
+
+    fun addGoogle() {
+        if (cloudJob?.isActive == true) return
+        cloudJob = viewModelScope.launch {
+            try {
+                _cloudPhase.value = Phase.Scanning("Finish signing in in your browser, then come back…", 0f)
+                val a = GoogleAuth.signIn(getApplication())
+                _cloudPhase.value = Phase.Done
+                checkCloudsNow(listOf(a))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _cloudPhase.value = Phase.Error("Sign-in failed: ${e.message}")
+            }
+        }
+    }
+
+    fun checkClouds() {
+        if (cloudJob?.isActive == true) return
+        cloudJob = viewModelScope.launch { checkCloudsNow(CloudAccounts.list.value) }
+    }
+
+    private suspend fun checkCloudsNow(toIndex: List<CloudAccount>) {
+        val app = getApplication<Application>()
+        try {
+            for (a in toIndex) {
+                _cloudPhase.value = Phase.Scanning("Reading file list from ${a.email}…", 0f)
+                try {
+                    val files = DriveIndexer.index(app, a) { _cloudPhase.value = Phase.Scanning(it, 0f) }
+                    CloudIndex.save(app, a, files)
+                    val latest = CloudAccounts.list.value.firstOrNull { it.id == a.id } ?: a
+                    CloudAccounts.save(app, latest.copy(lastIndexed = System.currentTimeMillis(), fileCount = files.size))
+                } catch (e: SignInExpired) {
+                    _cloudPhase.value = Phase.Error("${a.email}: sign-in expired — remove it and add it again")
+                    return
+                }
+            }
+            val phone = _fileResult.value?.files ?: run {
+                _cloudPhase.value = Phase.Scanning("Scanning phone files first…", 0f)
+                FileScanner.scan(app) { t, f -> _cloudPhase.value = Phase.Scanning(t, f) }.also { _fileResult.value = it }.files
+            }
+            _cloudMatches.value = CloudMatcher.match(app, phone, CloudAccounts.list.value) { t, f ->
+                _cloudPhase.value = Phase.Scanning(t, f)
+            }
+            _cloudPhase.value = Phase.Done
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            _cloudPhase.value = Phase.Error("Cloud check failed: ${e.message}")
+        }
+    }
+
+    fun cloudRemoved(paths: Set<String>) {
+        _cloudMatches.value = _cloudMatches.value?.filter { it.file.path !in paths }
+    }
+
+    fun clearCloudMatches() { _cloudMatches.value = null; _cloudPhase.value = Phase.Idle }
+
     /* Per-app sizes (needs "Usage access") */
     private val _apps = MutableStateFlow<List<AppSize>>(emptyList())
     val apps = _apps.asStateFlow()
@@ -231,6 +296,8 @@ fun TidyApp(vm: TidyVm = viewModel()) {
     var openFiles by remember { mutableStateOf<FileCategory?>(null) }
     var openBin by remember { mutableStateOf(false) }
     var openMap by remember { mutableStateOf(false) }
+    var openCloudSetup by remember { mutableStateOf(false) }
+    var openCloudReview by remember { mutableStateOf(false) }
     val filesAllowed = remember(refresh) { FileScanner.allowed() }
     val usageAllowed = remember(refresh) { StorageMap.hasUsageAccess(ctx) }
 
@@ -248,6 +315,16 @@ fun TidyApp(vm: TidyVm = viewModel()) {
     if (fcat != null) {
         BackHandler { openFiles = null }
         FileReviewScreen(vm, fcat, onBack = { openFiles = null })
+        return
+    }
+    if (openCloudSetup) {
+        BackHandler { openCloudSetup = false }
+        CloudSetupScreen(onBack = { openCloudSetup = false })
+        return
+    }
+    if (openCloudReview) {
+        BackHandler { openCloudReview = false }
+        CloudReviewScreen(vm, onBack = { openCloudReview = false })
         return
     }
     if (openMap) {
@@ -280,6 +357,9 @@ fun TidyApp(vm: TidyVm = viewModel()) {
 
         HorizontalDivider()
         FilesSection(vm, filesAllowed, onOpen = { openFiles = it }, onBin = { openBin = true })
+
+        HorizontalDivider()
+        CloudSection(vm, filesAllowed, onSetup = { openCloudSetup = true }, onReview = { openCloudReview = true })
 
         HorizontalDivider()
         PrivacySection()
@@ -571,7 +651,8 @@ private fun PrivacySection() {
     Text(
         "Everything Phone Tidy looks at — photos, files, folder sizes, app sizes — is processed on this phone only. " +
             "No analytics, no ads, no third-party AI or tracking code. Nothing is uploaded or shared.\n" +
-            "The only time it goes online is when you tap \"Check for update\", and then it only talks to GitHub.",
+            "It only goes online when you ask it to: \"Check for update\" (GitHub only) and, if you connect accounts, " +
+            "reading your cloud file lists straight from Google. Cloud access is read-only.",
         fontSize = 13.sp, color = Color.LightGray
     )
     Text("Network activity (every connection this app has made):", fontSize = 13.sp, color = Color.Gray)
