@@ -164,13 +164,15 @@ private fun CameraScreen(engine: CameraEngine) {
     Column(Modifier.fillMaxSize().background(Color.Black).systemBarsPadding()) {
         // ---- top bar
         Row(
-            Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
+            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Chip("SMART", ui.mode == Mode.SMART) { engine.setMode(Mode.SMART) }
             Spacer(Modifier.width(6.dp))
             Chip("MANUAL", ui.mode == Mode.MANUAL, enabled = caps?.manualSensor == true) { engine.setMode(Mode.MANUAL) }
-            Spacer(Modifier.weight(1f))
+            Spacer(Modifier.width(14.dp))
+            Chip("👤 Portrait", ui.portrait) { engine.togglePortrait() }
+            Spacer(Modifier.width(4.dp))
             if (caps?.raw == true) {
                 Chip("RAW", ui.raw) { engine.toggleRaw() }
                 Spacer(Modifier.width(4.dp))
@@ -235,6 +237,24 @@ private fun CameraScreen(engine: CameraEngine) {
                         drawLine(Color.White.copy(alpha = 0.35f), Offset(cx - len, cy), Offset(cx + len, cy), 1.5f)
                     }
                 }
+                if (ui.portrait) {
+                    val tap = ui.focusPoint
+                    val front = ui.front
+                    fun vx(f: FaceBox) = if (front) 1f - f.cx else f.cx
+                    val target = if (tap != null) ui.faces.minByOrNull {
+                        (vx(it) - tap.x) * (vx(it) - tap.x) + (it.cy - tap.y) * (it.cy - tap.y)
+                    } else ui.faces.maxByOrNull { it.w * it.h }
+                    ui.faces.forEach { f ->
+                        val chosen = f === target
+                        val w = f.w * size.width * 1.2f; val h = f.h * size.height * 1.2f
+                        drawRect(
+                            if (chosen) Amber else Color.White.copy(alpha = 0.4f),
+                            topLeft = Offset(vx(f) * size.width - w / 2, f.cy * size.height - h / 2),
+                            size = androidx.compose.ui.geometry.Size(w, h),
+                            style = Stroke(if (chosen) 4f else 2f),
+                        )
+                    }
+                }
                 ui.focusPoint?.let { p ->
                     drawCircle(Amber, radius = 44f, center = Offset(p.x * size.width, p.y * size.height), style = Stroke(3f))
                 }
@@ -290,6 +310,23 @@ private fun CameraScreen(engine: CameraEngine) {
 
         // ---- info / controls
         Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())) {
+            if (ui.portrait) {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("Blur", color = Color.White, fontSize = 13.sp, modifier = Modifier.width(40.dp))
+                    listOf("Light" to 0.6f, "Medium" to 1f, "Strong" to 1.6f).forEach { (l, v) ->
+                        Chip(l, ui.blur == v) { engine.setBlur(v) }
+                        Spacer(Modifier.width(6.dp))
+                    }
+                }
+                Text(
+                    if (ui.faces.isEmpty()) "Tap the person to keep sharp. Everything else gets blurred."
+                    else "Amber box = person kept sharp. Tap someone else to switch.",
+                    color = Dim, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 16.dp),
+                )
+            }
             if (ui.mode == Mode.SMART) SmartPanel(ui, showWhy) { showWhy = !showWhy }
             else ManualPanel(ui, engine)
 
@@ -499,6 +536,7 @@ private fun AboutDialog(ui: CamUi, onClose: () -> Unit) {
                     "• Tap the preview to focus + expose on that spot; double-tap to go back to auto.\n" +
                         "• Tap the scene card to see why each setting was chosen.\n" +
                         "• ×3 shoots a quick burst and keeps the sharpest frame.\n" +
+                        "• 👤 Portrait: keeps one person sharp and blurs the background and other people (runs on the phone). The original is saved too.\n" +
                         "• 🏃 Action lock: for kids, pets, sports or cars. Forces a 1/1000 s shutter and fires instantly.\n" +
                         "• Rest the phone on something for night shots: Smart Pro switches to long exposure at base ISO.\n" +
                         "• Photos are saved to Pictures/ProShot. Nothing is uploaded.",

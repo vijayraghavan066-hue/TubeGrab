@@ -179,6 +179,12 @@ Photos go to `Pictures/ProShot`; nothing is uploaded, no analytics. The only net
 - **Shake guard + ×3:** waits up to 0.7 s for a steady moment, shoots a burst of 3 and keeps the sharpest frame.
 - Tap the scene card to see **why** each setting was chosen.
 
+**👤 Portrait (1.3):** keeps one person sharp and blurs the background **and the other people**. It picks the
+biggest face (amber box), or the person you tap. Works for people far away too: it crops around the chosen person
+before looking for them. The blur is lighter near the person's feet and stronger farther away, like a real lens.
+Light / Medium / Strong. The original is saved next to the `_portrait` copy. Runs entirely on the phone using
+MediaPipe's selfie-segmentation model (Apache 2.0) through TensorFlow Lite. No Google Play services, no network.
+
 **Manual mode:** ISO, shutter (up to 4 s), manual focus and white-balance presets, with a live light meter.
 It starts from Smart Pro's last choice so you can fine-tune it.
 

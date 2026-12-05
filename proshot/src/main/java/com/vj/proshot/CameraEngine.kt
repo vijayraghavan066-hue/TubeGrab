@@ -55,12 +55,16 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.Executor
+import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
 enum class Mode { SMART, MANUAL }
+
+/** A face in the preview, 0..1 in portrait coordinates as the photo sees it (not mirrored). w = width / short side. */
+data class FaceBox(val cx: Float, val cy: Float, val w: Float, val h: Float)
 
 enum class WbPreset(val label: String, val awbMode: Int) {
     AUTO("Auto", CameraMetadata.CONTROL_AWB_MODE_AUTO),
@@ -102,6 +106,9 @@ data class CamUi(
     val roll: Float = 0f,
     val pitch: Float = 0f,
     val hasLevel: Boolean = false,
+    val portrait: Boolean = false,
+    val blur: Float = 1f,
+    val faces: List<FaceBox> = emptyList(),
 )
 
 /**
@@ -151,6 +158,7 @@ class CameraEngine(private val ctx: Context) {
     private var afWaiter: CompletableDeferred<Int>? = null
     private var lastPublish = 0L
     private var tapFocusActive = false
+    private var faceBoxes: List<FaceBox> = emptyList()
 
     // ---------------------------------------------------------------- public API (any thread)
 
@@ -208,6 +216,14 @@ class CameraEngine(private val ctx: Context) {
             _ui.update { it.copy(raw = !it.raw) }
             closeCamera(); maybeOpen()
         }
+    }
+
+    fun togglePortrait() {
+        _ui.update { it.copy(portrait = !it.portrait) }
+    }
+
+    fun setBlur(b: Float) {
+        _ui.update { it.copy(blur = b) }
     }
 
     fun toggleAction() {
@@ -572,12 +588,28 @@ class CameraEngine(private val ctx: Context) {
             val faces = result.get(CaptureResult.STATISTICS_FACES)
             val active = chars?.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE)
             var ff = 0f
+            val boxes = ArrayList<FaceBox>()
             if (faces != null && faces.isNotEmpty() && active != null) {
                 val z = max(_ui.value.zoom, 1f)
                 val frame = active.width().toFloat() * active.height() / (z * z)
-                for (f in faces) ff = max(ff, f.bounds.width().toFloat() * f.bounds.height() / frame)
+                val cw = active.width() / z; val ch = active.height() / z
+                val left = active.centerX() - cw / 2; val top = active.centerY() - ch / 2
+                val so = chars?.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90
+                for (f in faces) {
+                    ff = max(ff, f.bounds.width().toFloat() * f.bounds.height() / frame)
+                    val sx = (f.bounds.exactCenterX() - left) / cw
+                    val sy = (f.bounds.exactCenterY() - top) / ch
+                    val fw = f.bounds.width() / cw; val fh = f.bounds.height() / ch
+                    boxes += when (so) {
+                        90 -> FaceBox(1f - sy, sx, fh, fw)
+                        270 -> FaceBox(sy, 1f - sx, fh, fw)
+                        180 -> FaceBox(1f - sx, 1f - sy, fw, fh)
+                        else -> FaceBox(sx, sy, fw, fh)
+                    }
+                }
             }
             faceFrac = ff
+            faceBoxes = boxes
             val af = result.get(CaptureResult.CONTROL_AF_STATE)
             val w = afWaiter
             if (w != null && (af == CameraMetadata.CONTROL_AF_STATE_FOCUSED_LOCKED ||
@@ -613,6 +645,7 @@ class CameraEngine(private val ctx: Context) {
             it.copy(
                 plan = plan, histogram = stats.hist, meterEv = stats.meterEv(),
                 roll = motion.roll, pitch = motion.pitch, hasLevel = motion.hasLevel,
+                faces = faceBoxes,
             )
         }
     }
@@ -769,14 +802,55 @@ class CameraEngine(private val ctx: Context) {
                 }
             } else img?.close()
         }
-        val thumb = withContext(Dispatchers.Default) { Saver.thumbnail(best) }
+        var shown = best
+        var portraitUri: Uri? = null
+        var portraitMsg: String? = null
+        if (u.portrait && uri != null) {
+            _ui.update { it.copy(status = "Blurring the background…") }
+            val target = portraitTarget(u)
+            val out = try {
+                withContext(Dispatchers.Default) { Portrait.render(ctx, best, target, u.blur) }
+            } catch (e: Throwable) {
+                Log.e(TAG, "portrait", e); null
+            }
+            if (out != null) {
+                portraitUri = withContext(Dispatchers.IO) { Saver.saveJpeg(ctx, out, "${name}_portrait.jpg") }
+                shown = out
+            } else {
+                portraitMsg = "No person found to keep sharp. Normal photo saved."
+            }
+        }
+        val thumb = withContext(Dispatchers.Default) { Saver.thumbnail(shown) }
         val msg = when {
             uri == null -> "Couldn't save the photo"
+            portraitMsg != null -> portraitMsg
+            portraitUri != null -> "Saved portrait + original"
             rawSaved -> "Saved JPEG + RAW (DNG)"
             n > 1 -> "Saved the sharpest of $n"
             else -> "Saved"
         }
-        _ui.update { it.copy(thumb = thumb ?: it.thumb, lastUri = uri ?: it.lastUri, status = msg) }
+        _ui.update { it.copy(thumb = thumb ?: it.thumb, lastUri = portraitUri ?: uri ?: it.lastUri, status = msg) }
+    }
+
+    /**
+     * Who to keep sharp: the face nearest your tap, else the biggest face, else the tap point /
+     * centre. Converted from the portrait preview to the upright photo (phone may be sideways).
+     */
+    private fun portraitTarget(u: CamUi): Portrait.Target {
+        val tap = u.focusPoint?.let { PointF(if (u.front) 1f - it.x else it.x, it.y) }
+        val face = if (tap != null) {
+            faceBoxes.minByOrNull { (it.cx - tap.x) * (it.cx - tap.x) + (it.cy - tap.y) * (it.cy - tap.y) }
+                ?.takeIf { abs(it.cx - tap.x) < 0.15f && abs(it.cy - tap.y) < 0.2f }
+        } else faceBoxes.maxByOrNull { it.w * it.h }
+        val px = face?.cx ?: tap?.x ?: 0.5f
+        val py = face?.cy ?: tap?.y ?: 0.5f
+        val (ix, iy) = when (deviceOrientation) {
+            90 -> (1f - py) to px
+            270 -> py to (1f - px)
+            180 -> (1f - px) to (1f - py)
+            else -> px to py
+        }
+        return Portrait.Target(ix, iy, face?.w ?: 0f)
     }
 
     private fun restorePreview() {

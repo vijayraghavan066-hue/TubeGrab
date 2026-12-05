@@ -15,7 +15,9 @@ android {
         // Same build number as the rest of the repo (CI passes -PbuildNumber)
         val buildNumber = (project.findProperty("buildNumber") as String?)?.toIntOrNull() ?: 1
         versionCode = buildNumber
-        versionName = "1.2 (build $buildNumber)"
+        versionName = "1.3 (build $buildNumber)"
+        // Phones only (drops x86 emulator libraries from the APK)
+        ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
     }
 
     // Signing key comes from GitHub secrets and is never stored in this repo (README → "Signing key").
@@ -63,4 +65,6 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.7")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     implementation("androidx.exifinterface:exifinterface:1.3.7")
+    // Portrait mode: on-device person segmentation (no network, no Google Play services)
+    implementation("org.tensorflow:tensorflow-lite:2.16.1")
 }
