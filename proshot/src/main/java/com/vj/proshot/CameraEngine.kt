@@ -90,6 +90,7 @@ data class CamUi(
     val histogram: FloatArray? = null,
     val raw: Boolean = false,
     val bestOf3: Boolean = true,
+    val forceAction: Boolean = false,
     val busy: Boolean = false,
     val status: String? = null,
     val thumb: Bitmap? = null,
@@ -204,6 +205,10 @@ class CameraEngine(private val ctx: Context) {
             _ui.update { it.copy(raw = !it.raw) }
             closeCamera(); maybeOpen()
         }
+    }
+
+    fun toggleAction() {
+        _ui.update { it.copy(forceAction = !it.forceAction) }
     }
 
     fun toggleBest() {
@@ -590,6 +595,7 @@ class CameraEngine(private val ctx: Context) {
             subjectMotion = stats.motion, faceFrac = faceFrac,
             clipped = stats.clipped, shadows = stats.shadows, meanLuma = stats.mean,
             focusDiopters = focusDiopters, zoom = _ui.value.zoom,
+            forceAction = _ui.value.forceAction,
         )
     }
 
@@ -615,8 +621,11 @@ class CameraEngine(private val ctx: Context) {
         val smart = u.mode == Mode.SMART
         val plan = if (smart) SmartPro.decide(caps, currentInputs()) else null
 
+        // Action: fire immediately. No waiting for a steady hand or a focus lock,
+        // continuous autofocus keeps tracking the subject instead.
+        val action = plan?.scene == Scene.ACTION
         // 1) Shake guard: wait (briefly) for a steady moment before firing
-        if (plan != null && !plan.steady) {
+        if (plan != null && !plan.steady && !action) {
             _ui.update { it.copy(status = "Hold still…") }
             val end = SystemClock.elapsedRealtime() + 700
             while (SystemClock.elapsedRealtime() < end && motion.shake > 0.035f) delay(25)
@@ -625,7 +634,7 @@ class CameraEngine(private val ctx: Context) {
         // 2) Lock focus (continuous AF / tap focus)
         val pb = previewBuilder ?: return
         val afMode = pb.get(CaptureRequest.CONTROL_AF_MODE) ?: CameraMetadata.CONTROL_AF_MODE_OFF
-        if (afMode != CameraMetadata.CONTROL_AF_MODE_OFF && !tapFocusActive) {
+        if (afMode != CameraMetadata.CONTROL_AF_MODE_OFF && !tapFocusActive && !action) {
             val w = CompletableDeferred<Int>()
             afWaiter = w
             pb.set(CaptureRequest.CONTROL_AF_TRIGGER, CameraMetadata.CONTROL_AF_TRIGGER_START)

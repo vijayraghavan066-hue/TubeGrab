@@ -76,7 +76,7 @@ class FrameStats {
         val h = img.height
         val counts = IntArray(64)
         var sum = 0L; var n = 0; var clip = 0; var dark = 0
-        val gw = 32; val gh = 24
+        val gw = 48; val gh = 36
         val grid = FloatArray(gw * gh)
         val gc = IntArray(gw * gh)
         var y = 0
@@ -92,9 +92,9 @@ class FrameStats {
                 if (v <= 16) dark++
                 val gi = gy * gw + x * gw / w
                 grid[gi] += v.toFloat(); gc[gi]++
-                x += 3
+                x += 2
             }
-            y += 3
+            y += 2
         }
         if (n == 0) return
         mean = sum / (n * 255f)
@@ -106,13 +106,17 @@ class FrameStats {
         for (k in grid.indices) if (gc[k] > 0) grid[k] /= gc[k]
         val p = prev
         if (p != null) {
-            var d = 0f
-            for (k in grid.indices) d += abs(grid[k] - p[k])
-            d /= grid.size * 255f
-            // Hand shake moves the whole picture too; only trust this when the phone is fairly still
-            val m = ((d - 0.015f) * 5f).coerceIn(0f, 1f)
+            // Per-cell change. The median = whole picture moving (hand shake / panning);
+            // the top 10 % above the median = a subject moving within the frame.
+            val d = FloatArray(grid.size) { abs(grid[it] - p[it]) / 255f }
+            d.sort()
+            val median = d[d.size / 2]
+            val p90 = d[(d.size * 9) / 10]
+            val local = p90 - median
+            val m = ((local - 0.012f) * 6f).coerceIn(0f, 1f)
             val old = if (motion < 0) 0f else motion
-            motion = if (handShake < 0.12f) old * 0.6f + m * 0.4f else old * 0.9f
+            // React fast when motion starts, relax slowly when it stops
+            motion = if (m > old) old * 0.3f + m * 0.7f else old * 0.85f + m * 0.15f
         }
         prev = grid
     }

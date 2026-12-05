@@ -15,7 +15,7 @@ android {
         // Same build number as the rest of the repo (CI passes -PbuildNumber)
         val buildNumber = (project.findProperty("buildNumber") as String?)?.toIntOrNull() ?: 1
         versionCode = buildNumber
-        versionName = "1.0 (build $buildNumber)"
+        versionName = "1.1 (build $buildNumber)"
     }
 
     // Signing key comes from GitHub secrets and is never stored in this repo (README → "Signing key").

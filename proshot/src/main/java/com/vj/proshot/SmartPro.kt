@@ -65,6 +65,7 @@ data class Inputs(
     val meanLuma: Float,        // 0..1
     val focusDiopters: Float,   // 0 = infinity, bigger = closer
     val zoom: Float,
+    val forceAction: Boolean = false, // user turned on the 🏃 Action lock
 )
 
 /** The custom settings Smart Pro picked, and why. */
@@ -101,12 +102,14 @@ object SmartPro {
 
         val tripod = i.steadySec >= 1.5f
         val face = i.faceFrac >= 0.02f
-        val moving = i.subjectMotion >= 0.08f
+        val moving = i.forceAction || i.subjectMotion >= 0.06f
         val fast = i.subjectMotion >= 0.2f
+        val someMotion = i.subjectMotion >= 0.03f
         val highDr = i.clipped >= 0.04f && i.shadows >= 0.15f
         val close = c.minFocusDiopters > 0f && i.focusDiopters >= max(4f, c.minFocusDiopters * 0.4f)
 
         val scene = when {
+            i.forceAction -> Scene.ACTION
             ev < 3 && tripod -> Scene.NIGHT_TRIPOD
             ev < 3 -> Scene.NIGHT
             moving -> Scene.ACTION
@@ -150,9 +153,10 @@ object SmartPro {
         }
         when (scene) {
             Scene.ACTION -> {
-                val lim = if (fast) 1 / 1000.0 else 1 / 500.0
+                val lim = if (fast || i.forceAction) 1 / 1000.0 else 1 / 500.0
                 if (tMax > lim) tMax = lim
-                reasons += "Moving subject → ${shutterLabel(lim)} or faster to freeze it"
+                reasons += (if (i.forceAction) "Action lock on" else "Moving subject") +
+                    " → ${shutterLabel(lim)} or faster to freeze it"
             }
             Scene.PORTRAIT -> if (tMax > 1 / 125.0) {
                 tMax = 1 / 125.0
@@ -164,10 +168,24 @@ object SmartPro {
             }
             else -> {}
         }
+        if (!tripod && scene != Scene.ACTION) {
+            // People and pets rarely stay perfectly still: never go slower than this handheld
+            val cap = when {
+                someMotion -> 1 / 250.0
+                scene == Scene.NIGHT -> 1 / 30.0
+                else -> 1 / 60.0
+            }
+            if (tMax > cap) {
+                tMax = cap
+                reasons += if (someMotion) "A little movement in the frame → at least ${shutterLabel(cap)}"
+                else "Handheld → no slower than ${shutterLabel(cap)}"
+            }
+        }
 
         // 3) Lowest ISO that reaches the target brightness
         val night = scene == Scene.NIGHT || scene == Scene.NIGHT_TRIPOD
-        val isoCap = (if (night) c.isoMax else min(c.isoMax, 3200)).toDouble()
+        // For action a little grain beats a blurry subject, so ISO may go all the way up
+        val isoCap = (if (night || scene == Scene.ACTION) c.isoMax else min(c.isoMax, 3200)).toDouble()
         val isoMin = c.isoMin.toDouble()
         var t = target / isoMin
         var iso = isoMin

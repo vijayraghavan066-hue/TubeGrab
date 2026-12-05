@@ -168,6 +168,10 @@ Photos go to `Pictures/ProShot`; nothing is uploaded, no analytics. The only net
 - **Colour & tone (phones that allow it):** slightly warmer for portraits, cooler under orange street lights,
   and a custom tone curve that lifts shadows in backlit and dark scenes.
 - **Processing:** high-quality noise reduction, lens-aberration and tone mapping; sharpening switched off above ISO 1600.
+- **Moving subjects (1.1):** spots a subject moving within the frame even while you follow it, switches to
+  1/500–1/1000 s, lets ISO go higher (a little grain beats blur) and fires instantly with continuous autofocus.
+  Handheld shots never go slower than 1/60 s (1/250 s if anything in the frame moves). **🏃 Action lock** forces
+  1/1000 s for kids, pets, sports and cars.
 - **Shake guard + ×3:** waits up to 0.7 s for a steady moment, shoots a burst of 3 and keeps the sharpest frame.
 - Tap the scene card to see **why** each setting was chosen.
 

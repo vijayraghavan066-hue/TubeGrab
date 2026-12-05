@@ -167,12 +167,16 @@ private fun CameraScreen(engine: CameraEngine) {
             Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Chip("SMART PRO", ui.mode == Mode.SMART) { engine.setMode(Mode.SMART) }
+            Chip("SMART", ui.mode == Mode.SMART) { engine.setMode(Mode.SMART) }
             Spacer(Modifier.width(6.dp))
             Chip("MANUAL", ui.mode == Mode.MANUAL, enabled = caps?.manualSensor == true) { engine.setMode(Mode.MANUAL) }
             Spacer(Modifier.weight(1f))
             if (caps?.raw == true) {
                 Chip("RAW", ui.raw) { engine.toggleRaw() }
+                Spacer(Modifier.width(4.dp))
+            }
+            if (ui.mode == Mode.SMART) {
+                Chip("🏃", ui.forceAction) { engine.toggleAction() }
                 Spacer(Modifier.width(4.dp))
             }
             Chip("×3", ui.bestOf3 && !ui.raw, enabled = !ui.raw) { engine.toggleBest() }
@@ -474,6 +478,7 @@ private fun AboutDialog(ui: CamUi, onClose: () -> Unit) {
                     "• Tap the preview to focus + expose on that spot; double-tap to go back to auto.\n" +
                         "• Tap the scene card to see why each setting was chosen.\n" +
                         "• ×3 shoots a quick burst and keeps the sharpest frame.\n" +
+                        "• 🏃 Action lock: for kids, pets, sports or cars. Forces a 1/1000 s shutter and fires instantly.\n" +
                         "• Rest the phone on something for night shots: Smart Pro switches to long exposure at base ISO.\n" +
                         "• Photos are saved to Pictures/ProShot. Nothing is uploaded.",
                     fontSize = 13.sp,
