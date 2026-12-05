@@ -186,6 +186,12 @@ before looking for them. The blur is lighter near the person's feet and stronger
 Light / Medium / Strong. The original is saved next to the `_portrait` copy. Runs entirely on the phone using
 MediaPipe's selfie-segmentation model (Apache 2.0) through TensorFlow Lite. No Google Play services, no network.
 
+**1.6 (from the first Lab test on a Galaxy S23):** portrait mode fixed (the model used a MediaPipe-only layer;
+it's now rewritten to standard TensorFlow Lite layers, same output); waits for exposure to settle after zooming
+(10× shots were ~2 EV dark when the lens switched); when Smart's shutter matches the phone's own pick it keeps the
+phone's HDR/colour processing and only adds its EV bias; highlights protected earlier (−0.3 EV); Lab's phone-auto
+comparison now lets exposure settle after manual steps.
+
 **🧪 ProShot Lab (1.5):** a separate test app (green icon, installs next to ProShot) for tuning. One tap on
 **Start full test** runs every option the phone supports by itself: Smart (×3 and single), 🏃 Action lock, portrait
 light/medium/strong, manual (same as Smart, ±1 EV, white-balance presets, focus at infinity), each zoom step and RAW,

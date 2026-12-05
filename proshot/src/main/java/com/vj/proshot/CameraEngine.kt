@@ -166,6 +166,9 @@ class CameraEngine(private val ctx: Context) {
     // Latest readings from the preview
     private var aeExpNs = 10_000_000L
     private var aeIso = 100
+    private var aeState = -1
+    private var liveAperture = 0f
+    private var liveFocal = 0f
     private var focusDiopters = 0f
     private var faceFrac = 0f
     private var awbGains: RggbChannelVector? = null
@@ -768,6 +771,9 @@ class CameraEngine(private val ctx: Context) {
                 result.get(CaptureResult.SENSOR_SENSITIVITY)?.let { aeIso = it }
             }
             result.get(CaptureResult.LENS_FOCUS_DISTANCE)?.let { focusDiopters = it }
+            aeState = result.get(CaptureResult.CONTROL_AE_STATE) ?: -1
+            result.get(CaptureResult.LENS_APERTURE)?.let { liveAperture = it }
+            result.get(CaptureResult.LENS_FOCAL_LENGTH)?.let { liveFocal = it }
             if (result.get(CaptureResult.CONTROL_AWB_MODE) == CameraMetadata.CONTROL_AWB_MODE_AUTO) {
                 result.get(CaptureResult.COLOR_CORRECTION_GAINS)?.let { awbGains = it }
                 result.get(CaptureResult.COLOR_CORRECTION_TRANSFORM)?.let { awbTransform = it }
@@ -807,6 +813,24 @@ class CameraEngine(private val ctx: Context) {
         }
     }
 
+    /** Caps with the lens that's actually active right now (zooming can switch to another camera). */
+    private fun liveCaps(c: Caps): Caps = c.copy(
+        aperture = if (liveAperture > 0f) liveAperture else c.aperture,
+        focalMm = if (liveFocal > 0f) liveFocal else c.focalMm,
+    )
+
+    /** Wait until auto-exposure has settled (after a zoom / lens switch or a scene change). */
+    private suspend fun waitAeSettled(ms: Long): Boolean {
+        val end = SystemClock.elapsedRealtime() + ms
+        while (SystemClock.elapsedRealtime() < end) {
+            if (aeState == CameraMetadata.CONTROL_AE_STATE_CONVERGED ||
+                aeState == CameraMetadata.CONTROL_AE_STATE_FLASH_REQUIRED ||
+                aeState == CameraMetadata.CONTROL_AE_STATE_LOCKED) return true
+            delay(40)
+        }
+        return false
+    }
+
     private fun currentInputs(): Inputs {
         val caps = _ui.value.caps
         val dark = stats.mean in 0f..0.3f
@@ -828,7 +852,7 @@ class CameraEngine(private val ctx: Context) {
         val u = _ui.value
         val caps = u.caps ?: return
         val inputs = currentInputs()
-        val plan = if (u.mode == Mode.SMART) SmartPro.decide(caps, inputs) else u.plan
+        val plan = if (u.mode == Mode.SMART) SmartPro.decide(liveCaps(caps), inputs) else u.plan
         if (LabLog.active) LabLog.tick(now, inputs, faceBoxes.size, motion.roll, motion.pitch, plan)
         _ui.update {
             it.copy(
@@ -849,15 +873,18 @@ class CameraEngine(private val ctx: Context) {
         val dev = device ?: return
         val jr = jpegReader ?: return
         val smart = u.mode == Mode.SMART
-        val inputs = currentInputs()
-        val plan = if (smart) SmartPro.decide(caps, inputs) else null
-        val lab = LabLog.active
         val t0 = SystemClock.elapsedRealtime()
+        // Meter only once auto-exposure has settled (a fresh zoom / lens switch reads ~2 EV dark otherwise)
+        val aeSettled = if (smart) waitAeSettled(1500) else true
+        val inputs = currentInputs()
+        val plan = if (smart) SmartPro.decide(liveCaps(caps), inputs) else null
+        val lab = LabLog.active
         val log = JSONObject()
         val times = JSONObject()
         if (lab) {
             log.put("shot", labShot).put("step", labStep).put("time", Date().toString()).put("mode", u.mode.name)
-            log.put("inputs", inputs.toString())
+            log.put("inputs", inputs.toString()).put("aeSettled", aeSettled).put("aeWaitMs", SystemClock.elapsedRealtime() - t0)
+            log.put("liveLens", "f/$liveAperture ${liveFocal}mm")
             log.put("faces", faceBoxes.toString())
             log.put("shakeAtPress", motion.shake.toDouble()).put("roll", motion.roll.toDouble()).put("pitch", motion.pitch.toDouble())
             log.put("deviceOrientation", deviceOrientation)
@@ -869,6 +896,7 @@ class CameraEngine(private val ctx: Context) {
                 .put("iso", plan.iso).put("evBias", plan.evBias.toDouble()).put("warmth", plan.warmth.toDouble())
                 .put("shadowLift", plan.shadowLift.toDouble()).put("sharpen", plan.sharpen).put("bestOf", plan.bestOf)
                 .put("steady", plan.steady).put("ev100", plan.ev100).put("tip", plan.tip ?: "")
+                .put("phonePipeline", plan.phonePipeline)
                 .put("reasons", LabLog.json(plan.reasons)))
             else log.put("manual", u.manual.toString())
         }
@@ -931,7 +959,14 @@ class CameraEngine(private val ctx: Context) {
         }
 
         var expNs = 0L
-        if (plan != null && caps.manualSensor) {
+        if (plan != null && plan.phonePipeline) {
+            // Smart's choice ≈ the phone's own meter: keep the phone's HDR / colour / detail processing
+            // (it switches some of that off in full manual) and just apply Smart's exposure bias.
+            b.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_ON)
+            val comp = if (caps.compStep > 0f) (plan.evBias / caps.compStep).roundToInt() else 0
+            b.set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, comp.coerceIn(caps.compMin, caps.compMax))
+            b.set(CaptureRequest.CONTROL_AWB_MODE, CameraMetadata.CONTROL_AWB_MODE_AUTO)
+        } else if (plan != null && caps.manualSensor) {
             expNs = plan.expNs
             b.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_OFF)
             b.set(CaptureRequest.SENSOR_EXPOSURE_TIME, plan.expNs)
@@ -1075,7 +1110,15 @@ class CameraEngine(private val ctx: Context) {
             log.put("timings", times).put("message", msg)
             // Same moment with the phone's own auto settings, for comparison
             if (labAuto) {
+                val wasManual = u.mode == Mode.MANUAL
                 try {
+                    if (wasManual) {
+                        // Manual preview had auto-exposure off; let it settle first or the comparison is wrong
+                        _ui.update { it.copy(mode = Mode.SMART) }
+                        applyModeToPreview(); repeat()
+                        delay(300)
+                        log.put("phoneAutoAeSettled", waitAeSettled(2500))
+                    }
                     val ab = dev.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE)
                     ab.addTarget(jr.surface)
                     ab.set(CaptureRequest.CONTROL_MODE, CameraMetadata.CONTROL_MODE_AUTO)
@@ -1099,6 +1142,11 @@ class CameraEngine(private val ctx: Context) {
                     withContext(Dispatchers.IO) { LabLog.saveImage("${tag}_phoneauto.jpg", jp) }
                 } catch (e: Exception) {
                     log.put("phoneAutoError", Log.getStackTraceString(e))
+                } finally {
+                    if (wasManual) {
+                        _ui.update { it.copy(mode = Mode.MANUAL) }
+                        applyModeToPreview()
+                    }
                 }
             }
             LabLog.shot(log)

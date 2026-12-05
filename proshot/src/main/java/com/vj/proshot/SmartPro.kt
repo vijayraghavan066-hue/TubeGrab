@@ -79,6 +79,7 @@ data class Plan(
     val sharpen: Boolean,
     val bestOf: Int,        // burst size; the sharpest frame is kept
     val steady: Boolean,    // on a tripod / surface
+    val phonePipeline: Boolean, // shoot with the phone's auto-exposure + Smart's EV (keeps its HDR/colour)
     val reasons: List<String>,
     val tip: String?,
     val ev100: Double,
@@ -138,7 +139,7 @@ object SmartPro {
             Scene.NIGHT_TRIPOD -> -0.3f
             Scene.LANDSCAPE -> if (i.clipped > 0.02f) -0.3f else 0f
             Scene.PORTRAIT -> if (i.meanLuma in 0f..0.3f) 0.3f else 0f
-            else -> if (i.clipped > 0.08f) -0.3f else 0f
+            else -> if (i.clipped > 0.012f) -0.3f else 0f
         }
         target *= 2.0.pow(bias.toDouble())
 
@@ -239,7 +240,15 @@ object SmartPro {
         else "Sharpening off at high ISO (no crunchy noise)"
 
         val bestOf = if (tripod) 1 else 3
-        return Plan(scene, (t * 1e9).toLong(), isoI, bias, warmth, lift, sharpen, bestOf, tripod, reasons, tip, ev)
+
+        // If Smart's shutter is about what the phone's meter picked anyway, there's nothing to gain
+        // from full manual, and on many phones (e.g. Samsung) manual turns off the HDR / colour
+        // processing. So use the phone's pipeline with Smart's EV bias instead.
+        val ratio = t / (i.aeExpNs / 1e9).coerceAtLeast(1e-6)
+        val phonePipeline = !tripod && !i.aeClamped && ratio in 0.75..1.3 &&
+            scene in setOf(Scene.STANDARD, Scene.LANDSCAPE, Scene.BACKLIT, Scene.PORTRAIT, Scene.LOW_LIGHT)
+        if (phonePipeline) reasons += "Shutter ≈ the phone's own pick → keeping the phone's HDR/colour processing, adding Smart's EV"
+        return Plan(scene, (t * 1e9).toLong(), isoI, bias, warmth, lift, sharpen, bestOf, tripod, phonePipeline, reasons, tip, ev)
     }
 
     fun shutterLabel(s: Double): String =
