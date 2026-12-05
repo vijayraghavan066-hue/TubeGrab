@@ -295,9 +295,10 @@ class CameraEngine(private val ctx: Context) {
                 270 -> 1f - ny to vx
                 else -> vx to ny
             }
-            val z = _ui.value.zoom.coerceAtLeast(0.1f)
-            val cw = active.width() / max(z, 1f)
-            val ch = active.height() / max(z, 1f)
+            // With CONTROL_ZOOM_RATIO the active array already means "the zoomed view", so no crop
+            val z = 1f
+            val cw = active.width().toFloat()
+            val ch = active.height().toFloat()
             val left = active.centerX() - cw / 2
             val top = active.centerY() - ch / 2
             val cx = (left + sx * cw).roundToInt()
@@ -783,9 +784,9 @@ class CameraEngine(private val ctx: Context) {
             var ff = 0f
             val boxes = ArrayList<FaceBox>()
             if (faces != null && faces.isNotEmpty() && active != null) {
-                val z = max(_ui.value.zoom, 1f)
-                val frame = active.width().toFloat() * active.height() / (z * z)
-                val cw = active.width() / z; val ch = active.height() / z
+                // Face rectangles are reported relative to the zoomed view (CONTROL_ZOOM_RATIO)
+                val frame = active.width().toFloat() * active.height()
+                val cw = active.width().toFloat(); val ch = active.height().toFloat()
                 val left = active.centerX() - cw / 2; val top = active.centerY() - ch / 2
                 val so = chars?.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90
                 for (f in faces) {

@@ -245,7 +245,7 @@ object SmartPro {
         // from full manual, and on many phones (e.g. Samsung) manual turns off the HDR / colour
         // processing. So use the phone's pipeline with Smart's EV bias instead.
         val ratio = t / (i.aeExpNs / 1e9).coerceAtLeast(1e-6)
-        val phonePipeline = !tripod && !i.aeClamped && ratio in 0.75..1.3 &&
+        val phonePipeline = !i.aeClamped && ratio in 0.75..1.3 &&
             scene in setOf(Scene.STANDARD, Scene.LANDSCAPE, Scene.BACKLIT, Scene.PORTRAIT, Scene.LOW_LIGHT)
         if (phonePipeline) reasons += "Shutter ≈ the phone's own pick → keeping the phone's HDR/colour processing, adding Smart's EV"
         return Plan(scene, (t * 1e9).toLong(), isoI, bias, warmth, lift, sharpen, bestOf, tripod, phonePipeline, reasons, tip, ev)
