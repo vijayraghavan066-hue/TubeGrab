@@ -186,12 +186,12 @@ before looking for them. The blur is lighter near the person's feet and stronger
 Light / Medium / Strong. The original is saved next to the `_portrait` copy. Runs entirely on the phone using
 MediaPipe's selfie-segmentation model (Apache 2.0) through TensorFlow Lite. No Google Play services, no network.
 
-**🧪 ProShot Lab (1.4):** a separate test app (green icon, installs next to ProShot) for tuning. Start a test
-session: 5 s countdown, then 5–30 shots every 2–10 s using the current mode and chips. Each shot logs what the
-app saw (light, shake, motion, faces), what it chose and why, the camera's actual result metadata, timings and burst
-sharpness; it can also take the same moment with the phone's own auto settings for comparison, and saves the portrait
-cut-out masks. **Share report** zips the session (+ the app's logcat) to attach to a chat. Logs stay in the app's
-private storage until shared.
+**🧪 ProShot Lab (1.5):** a separate test app (green icon, installs next to ProShot) for tuning. One tap on
+**Start full test** runs every option the phone supports by itself: Smart (×3 and single), 🏃 Action lock, portrait
+light/medium/strong, manual (same as Smart, ±1 EV, white-balance presets, focus at infinity), each zoom step and RAW,
+optionally also shooting the phone's own auto for comparison. Each shot logs what the app saw, what it chose and why,
+the camera's actual result metadata, timings, sharpness, portrait masks and small preview copies. At the end it deletes
+every test photo from the gallery and saves one zip to `Download/ProShotLab/` (shown on screen, plus a Share button).
 
 **Manual mode:** ISO, shutter (up to 4 s), manual focus and white-balance presets, with a live light meter.
 It starts from Smart Pro's last choice so you can fine-tune it.

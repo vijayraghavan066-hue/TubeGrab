@@ -15,7 +15,7 @@ android {
         // Same build number as the rest of the repo (CI passes -PbuildNumber)
         val buildNumber = (project.findProperty("buildNumber") as String?)?.toIntOrNull() ?: 1
         versionCode = buildNumber
-        versionName = "1.4 (build $buildNumber)"
+        versionName = "1.5 (build $buildNumber)"
         // Phones only (drops x86 emulator libraries from the APK)
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
     }

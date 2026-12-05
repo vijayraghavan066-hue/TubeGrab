@@ -104,7 +104,7 @@ object LabLog {
     }
 
     /** Saves a downscaled, upright copy of a JPEG into the session (keeps the zip small). */
-    fun saveImage(name: String, jpeg: ByteArray, maxSide: Int = 1600) {
+    fun saveImage(name: String, jpeg: ByteArray, maxSide: Int = 1024) {
         val d = dir ?: return
         try {
             val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -155,6 +155,30 @@ object LabLog {
 
     fun sessions(ctx: Context): List<File> =
         File(ctx.filesDir, "sessions").listFiles()?.filter { it.isDirectory }?.sortedByDescending { it.name }.orEmpty()
+
+    /**
+     * Saves the zip to Download/ProShotLab (visible in the Files app) and returns its Uri and a
+     * readable path. The private session folder is removed afterwards.
+     */
+    fun exportToDownloads(ctx: Context, session: File): Pair<android.net.Uri, String> {
+        val zip = exportZip(ctx, session)
+        val values = android.content.ContentValues().apply {
+            put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, zip.name)
+            put(android.provider.MediaStore.MediaColumns.MIME_TYPE, "application/zip")
+            put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH, "Download/ProShotLab")
+            put(android.provider.MediaStore.MediaColumns.IS_PENDING, 1)
+        }
+        val r = ctx.contentResolver
+        val uri = r.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+            ?: error("Can't create the zip in Downloads")
+        r.openOutputStream(uri)?.use { out -> zip.inputStream().use { it.copyTo(out) } } ?: error("Can't write the zip")
+        values.clear()
+        values.put(android.provider.MediaStore.MediaColumns.IS_PENDING, 0)
+        r.update(uri, values, null, null)
+        session.deleteRecursively()
+        zip.delete()
+        return uri to "Internal storage/Download/ProShotLab/${zip.name}"
+    }
 
     /** Zips one session plus this app's recent logcat into the share folder. */
     fun exportZip(ctx: Context, session: File): File {

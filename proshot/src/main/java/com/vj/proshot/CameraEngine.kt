@@ -116,10 +116,14 @@ data class CamUi(
 /** ProShot Lab test session state. */
 data class LabUi(
     val running: Boolean = false,
-    val shot: Int = 0,
+    val step: Int = 0,
     val total: Int = 0,
+    val stepName: String = "",
     val countdown: Int = 0,
-    val sessions: Int = 0,
+    val finishing: Boolean = false,
+    val lastZipPath: String? = null,
+    val lastZipUri: Uri? = null,
+    val error: String? = null,
 )
 
 /**
@@ -173,6 +177,8 @@ class CameraEngine(private val ctx: Context) {
     private var labJob: kotlinx.coroutines.Job? = null
     private var labShot = 0
     private var labAuto = false
+    private var labStep = ""
+    private val labUris = mutableListOf<Uri>()
 
     // ---------------------------------------------------------------- public API (any thread)
 
@@ -366,50 +372,158 @@ class CameraEngine(private val ctx: Context) {
 
     // ---------------------------------------------------------------- ProShot Lab
 
-    fun refreshLab() {
-        _ui.update { it.copy(lab = it.lab.copy(sessions = LabLog.sessions(ctx).size)) }
-    }
+    private data class TestStep(val name: String, val apply: suspend () -> Unit)
 
-    /** Timed test: countdown, then [count] shots every [intervalSec] s, logging everything. */
-    fun startLab(count: Int, intervalSec: Int, abAuto: Boolean, note: String) {
+    /**
+     * Full automatic test: steps through every mode / option this phone supports, shoots each
+     * (plus the phone's own auto for comparison), logs everything, then deletes the test photos
+     * from the gallery and saves one zip to Download/ProShotLab.
+     */
+    fun startAutoTest(note: String, rounds: Int, abAuto: Boolean) {
         if (labJob?.isActive == true) return
         labJob = scope.launch {
-            val u = _ui.value
+            val orig = _ui.value
+            val caps = orig.caps
+            if (caps == null || session == null) {
+                _ui.update { it.copy(lab = LabUi(error = "Camera not ready yet")) }
+                return@launch
+            }
+            val steps = buildSteps(caps, orig)
+            val total = steps.size * rounds
             val settings = JSONObject()
-                .put("count", count).put("intervalSec", intervalSec).put("phoneAutoComparison", abAuto)
-                .put("mode", u.mode.name).put("portrait", u.portrait).put("blur", u.blur)
-                .put("bestOf3", u.bestOf3).put("actionLock", u.forceAction).put("raw", u.raw)
-                .put("zoom", u.zoom.toDouble()).put("front", u.front).put("manual", u.manual.toString())
-                .put("tapFocus", u.focusPoint?.let { "${it.x},${it.y}" } ?: "none")
-            LabLog.start(ctx, note, settings, chars, u.caps)
+                .put("rounds", rounds).put("phoneAutoComparison", abAuto)
+                .put("steps", LabLog.json(steps.map { it.name }))
+                .put("startFlags", JSONObject().put("mode", orig.mode.name).put("zoom", orig.zoom.toDouble())
+                    .put("front", orig.front).put("tapFocus", orig.focusPoint?.let { "${it.x},${it.y}" } ?: "none"))
+            LabLog.start(ctx, note, settings, chars, caps)
             labAuto = abAuto
+            labUris.clear()
+            var done = 0
+            var cancelled = false
             try {
                 for (k in 5 downTo 1) {
-                    _ui.update { it.copy(lab = it.lab.copy(running = true, shot = 0, total = count, countdown = k)) }
+                    _ui.update { it.copy(lab = LabUi(running = true, total = total, stepName = "Get ready", countdown = k)) }
                     delay(1000)
                 }
-                for (i in 1..count) {
-                    labShot = i
-                    _ui.update { it.copy(lab = it.lab.copy(shot = i, countdown = 0)) }
-                    shootOnce()
-                    if (i < count) for (k in intervalSec downTo 1) {
-                        _ui.update { it.copy(lab = it.lab.copy(countdown = k)) }
-                        delay(1000)
+                for (r in 1..rounds) for (st in steps) {
+                    done++
+                    labShot = done
+                    labStep = if (rounds > 1) "${st.name} (round $r)" else st.name
+                    _ui.update { it.copy(lab = it.lab.copy(step = done, stepName = labStep, countdown = 0)) }
+                    try {
+                        st.apply()
+                        delay(1500) // let exposure / focus settle on the new settings
+                        shootOnce()
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        LabLog.error("step $labStep", e)
                     }
                 }
-                _ui.update { it.copy(status = "Test done: tap Share report") }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                cancelled = true
             } finally {
-                LabLog.end()
-                labShot = 0
-                labAuto = false
-                _ui.update { it.copy(lab = LabUi(sessions = LabLog.sessions(ctx).size)) }
+                kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                    _ui.update { it.copy(lab = it.lab.copy(finishing = true, stepName = "Cleaning up…")) }
+                    try { restoreSettings(orig) } catch (e: Exception) { LabLog.error("restore", e) }
+                    // Delete every photo the test put in the gallery
+                    var deleted = 0
+                    withContext(Dispatchers.IO) {
+                        for (uri in labUris) try { deleted += ctx.contentResolver.delete(uri, null, null) } catch (_: Exception) {}
+                    }
+                    LabLog.shot(JSONObject().put("summary", JSONObject().put("stepsDone", done).put("stepsPlanned", total)
+                        .put("cancelled", cancelled).put("galleryPhotosDeleted", deleted).put("galleryPhotosCreated", labUris.size)))
+                    labUris.clear()
+                    val sessionDir = LabLog.dir
+                    LabLog.end()
+                    labShot = 0; labStep = ""; labAuto = false
+                    val result = try {
+                        sessionDir?.let { d -> withContext(Dispatchers.IO) { LabLog.exportToDownloads(ctx, d) } }
+                    } catch (e: Exception) {
+                        Log.e(TAG, "export", e); null
+                    }
+                    _ui.update {
+                        it.copy(
+                            lab = LabUi(
+                                lastZipPath = result?.second, lastZipUri = result?.first,
+                                error = if (result == null) "Couldn't save the zip" else null,
+                            ),
+                            status = if (cancelled) "Test stopped, logs saved" else "Test done, logs saved",
+                        )
+                    }
+                }
             }
         }
     }
 
-    fun stopLab() {
-        labJob?.cancel()
+    private fun buildSteps(caps: Caps, orig: CamUi): List<TestStep> {
+        val steps = mutableListOf<TestStep>()
+        fun add(name: String, apply: suspend () -> Unit) { steps += TestStep(name, apply) }
+        add("smart_default_x3") { cfg() }
+        add("smart_single") { cfg(best = false) }
+        add("smart_action_lock") { cfg(action = true) }
+        add("portrait_light") { cfg(portrait = true, blur = 0.6f) }
+        add("portrait_medium") { cfg(portrait = true, blur = 1f) }
+        add("portrait_strong") { cfg(portrait = true, blur = 1.6f) }
+        if (caps.manualSensor) {
+            add("manual_same_as_smart") { cfg(mode = Mode.MANUAL, manual = manualFromSmart(caps, 1.0)) }
+            add("manual_plus_1ev") { cfg(mode = Mode.MANUAL, manual = manualFromSmart(caps, 2.0)) }
+            add("manual_minus_1ev") { cfg(mode = Mode.MANUAL, manual = manualFromSmart(caps, 0.5)) }
+            for (wb in listOf(WbPreset.DAYLIGHT, WbPreset.TUNGSTEN)) if (wb.awbMode in caps.awbModes) {
+                add("manual_wb_${wb.name.lowercase()}") {
+                    cfg(mode = Mode.MANUAL, manual = manualFromSmart(caps, 1.0).copy(wb = wb))
+                }
+            }
+            if (caps.minFocusDiopters > 0f) {
+                add("manual_focus_infinity") { cfg(mode = Mode.MANUAL, manual = manualFromSmart(caps, 1.0).copy(focus = 0f)) }
+            }
+        }
+        for (z in orig.zoomSteps) if (z != 1f) add("smart_zoom_${z}x") { cfg(zoom = z) }
+        if (caps.raw) add("smart_raw_dng") { cfg(raw = true, best = false) }
+        return steps
     }
+
+    private fun manualFromSmart(caps: Caps, factor: Double): ManualSettings {
+        val p = SmartPro.decide(caps, currentInputs())
+        val exp = (p.expNs * factor).toLong().coerceIn(caps.expMinNs, min(caps.expMaxNs, 4_000_000_000L))
+        return ManualSettings(iso = p.iso, expNs = exp, focus = -1f, wb = WbPreset.AUTO)
+    }
+
+    private suspend fun cfg(
+        mode: Mode = Mode.SMART, portrait: Boolean = false, blur: Float = 1f, best: Boolean = true,
+        action: Boolean = false, zoom: Float = 1f, raw: Boolean = false, manual: ManualSettings? = null,
+    ) {
+        val reopen = raw != _ui.value.raw
+        _ui.update {
+            it.copy(mode = mode, portrait = portrait, blur = blur, bestOf3 = best, forceAction = action,
+                zoom = zoom, raw = raw, manual = manual ?: it.manual)
+        }
+        if (reopen) {
+            closeCamera(); maybeOpen(); waitReady()
+        } else {
+            previewBuilder?.let {
+                if (Build.VERSION.SDK_INT >= 30 && _ui.value.zoomSteps.size > 1) it.set(CaptureRequest.CONTROL_ZOOM_RATIO, zoom)
+            }
+            applyModeToPreview(); repeat()
+        }
+    }
+
+    private suspend fun waitReady() {
+        val end = SystemClock.elapsedRealtime() + 8000
+        while (SystemClock.elapsedRealtime() < end && (session == null || previewBuilder == null)) delay(100)
+    }
+
+    private suspend fun restoreSettings(o: CamUi) {
+        cfg(mode = o.mode, portrait = o.portrait, blur = o.blur, best = o.bestOf3, action = o.forceAction,
+            zoom = o.zoom, raw = o.raw, manual = o.manual)
+    }
+
+    private suspend fun saveTracked(bytes: ByteArray, name: String): Uri? {
+        val uri = withContext(Dispatchers.IO) { Saver.saveJpeg(ctx, bytes, name) }
+        if (LabLog.active && uri != null) labUris += uri
+        return uri
+    }
+
 
     // ---------------------------------------------------------------- open / close
 
@@ -738,7 +852,7 @@ class CameraEngine(private val ctx: Context) {
         val log = JSONObject()
         val times = JSONObject()
         if (lab) {
-            log.put("shot", labShot).put("time", Date().toString()).put("mode", u.mode.name)
+            log.put("shot", labShot).put("step", labStep).put("time", Date().toString()).put("mode", u.mode.name)
             log.put("inputs", inputs.toString())
             log.put("faces", faceBoxes.toString())
             log.put("shakeAtPress", motion.shake.toDouble()).put("roll", motion.roll.toDouble()).put("pitch", motion.pitch.toDouble())
@@ -888,8 +1002,8 @@ class CameraEngine(private val ctx: Context) {
         val bestIdx = scores.indices.maxBy { scores[it] }
         val best = frames[bestIdx]
         val name = "ProShot_" + SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
-        val uri = withContext(Dispatchers.IO) { Saver.saveJpeg(ctx, best, "$name.jpg") }
-        val tag = "%02d".format(labShot)
+        val uri = saveTracked(best, "$name.jpg")
+        val tag = "%02d".format(labShot) + (if (labStep.isNotEmpty()) "_$labStep" else "")
         if (lab) {
             log.put("burst", n).put("sharpness", LabLog.json(scores)).put("kept", bestIdx)
             log.put("result", LabLog.resultJson(resList.getOrNull(bestIdx)))
@@ -903,7 +1017,8 @@ class CameraEngine(private val ctx: Context) {
             val res = resList.firstOrNull()
             if (img != null && res != null) {
                 try {
-                    withContext(Dispatchers.IO) { Saver.saveDng(ctx, c, res, img, orientation, "$name.dng") }
+                    val dng = withContext(Dispatchers.IO) { Saver.saveDng(ctx, c, res, img, orientation, "$name.dng") }
+                    if (LabLog.active && dng != null) labUris += dng
                     rawSaved = true
                 } finally {
                     img.close()
@@ -934,7 +1049,7 @@ class CameraEngine(private val ctx: Context) {
                 if (out != null) withContext(Dispatchers.IO) { LabLog.saveImage("${tag}_portrait.jpg", out) }
             }
             if (out != null) {
-                portraitUri = withContext(Dispatchers.IO) { Saver.saveJpeg(ctx, out, "${name}_portrait.jpg") }
+                portraitUri = saveTracked(out, "${name}_portrait.jpg")
                 shown = out
             } else {
                 portraitMsg = "No person found to keep sharp. Normal photo saved."

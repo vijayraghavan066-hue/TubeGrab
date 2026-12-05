@@ -385,77 +385,61 @@ private fun CameraScreen(engine: CameraEngine) {
 @Composable
 private fun LabPanel(ui: CamUi, engine: CameraEngine) {
     val ctx = LocalContext.current
-    val scope = rememberCoroutineScope()
-    var count by remember { mutableStateOf(10) }
-    var interval by remember { mutableStateOf(3) }
+    var rounds by remember { mutableStateOf(1) }
     var ab by remember { mutableStateOf(true) }
     var note by remember { mutableStateOf("") }
-    var sharing by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) { engine.refreshLab() }
     val lab = ui.lab
     Column(
         Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp)
             .border(1.dp, Color(0xFF4CAF50), RoundedCornerShape(10.dp)).padding(10.dp)
     ) {
-        Text("🧪 Test session", color = Color(0xFF81C784), fontWeight = FontWeight.Bold)
+        Text("🧪 Full auto test", color = Color(0xFF81C784), fontWeight = FontWeight.Bold)
         if (lab.running) {
             Text(
                 when {
-                    lab.shot == 0 -> "Starting in ${lab.countdown}… aim at the scene"
-                    lab.countdown > 0 -> "Shot ${lab.shot}/${lab.total} done · next in ${lab.countdown}s"
-                    else -> "Shot ${lab.shot}/${lab.total}…"
+                    lab.finishing -> "Deleting test photos and saving the zip…"
+                    lab.step == 0 -> "Starting in ${lab.countdown}… point at the scene (a person in view helps)"
+                    else -> "Step ${lab.step}/${lab.total}: ${lab.stepName}"
                 },
-                color = Color.White, fontSize = 16.sp, modifier = Modifier.padding(vertical = 6.dp),
+                color = Color.White, fontSize = 15.sp, modifier = Modifier.padding(vertical = 6.dp),
             )
-            Button(onClick = { engine.stopLab() }) { Text("Stop") }
+            if (!lab.finishing) Button(onClick = { engine.stopLab() }) { Text("Stop (keeps logs so far)") }
             return@Column
         }
         androidx.compose.material3.OutlinedTextField(
             value = note, onValueChange = { note = it },
-            label = { Text("What are you shooting? (e.g. kids running indoors)") },
+            label = { Text("Scene note (e.g. kids playing indoors)") },
             singleLine = true, modifier = Modifier.fillMaxWidth(),
         )
         Row(Modifier.padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text("Shots", color = Color.White, fontSize = 13.sp, modifier = Modifier.width(56.dp))
-            listOf(5, 10, 20, 30).forEach { c -> Chip("$c", count == c) { count = c }; Spacer(Modifier.width(6.dp)) }
-        }
-        Row(Modifier.padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text("Every", color = Color.White, fontSize = 13.sp, modifier = Modifier.width(56.dp))
-            listOf(2, 3, 5, 10).forEach { c -> Chip("${c}s", interval == c) { interval = c }; Spacer(Modifier.width(6.dp)) }
-        }
-        Row(Modifier.padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-            Chip(if (ab) "✓ Also shoot phone-auto to compare" else "Also shoot phone-auto to compare", ab) { ab = !ab }
+            Text("Rounds", color = Color.White, fontSize = 13.sp, modifier = Modifier.width(60.dp))
+            listOf(1, 2, 3).forEach { c -> Chip("$c", rounds == c) { rounds = c }; Spacer(Modifier.width(6.dp)) }
+            Spacer(Modifier.width(8.dp))
+            Chip(if (ab) "✓ Phone-auto compare" else "Phone-auto compare", ab) { ab = !ab }
         }
         Text(
-            "Uses the current mode and chips (Smart/Manual, 👤, 🏃, ×3, zoom). 5 s countdown first.",
+            "Runs every option by itself: Smart, ×3, 🏃, portrait light/medium/strong, manual ±1 EV, WB, focus, " +
+                "each zoom and RAW. Keep the phone pointed at the scene (~2 min per round). Test photos are " +
+                "deleted at the end; only the log zip is kept.",
             color = Dim, fontSize = 11.sp, modifier = Modifier.padding(top = 4.dp),
         )
-        Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Button(onClick = { engine.startLab(count, interval, ab, note) }) { Text("▶ Start test") }
-            Spacer(Modifier.width(10.dp))
-            TextButton(
-                enabled = lab.sessions > 0 && !sharing,
-                onClick = {
-                    sharing = true
-                    scope.launch {
-                        try {
-                            val latest = LabLog.sessions(ctx).firstOrNull() ?: return@launch
-                            val zip = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                                LabLog.exportZip(ctx, latest)
-                            }
-                            val uri = androidx.core.content.FileProvider.getUriForFile(ctx, "${ctx.packageName}.files", zip)
-                            val send = Intent(Intent.ACTION_SEND).setType("application/zip")
-                                .putExtra(Intent.EXTRA_STREAM, uri)
-                                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                            ctx.startActivity(Intent.createChooser(send, "Share test report"))
-                        } catch (e: Exception) {
-                            android.widget.Toast.makeText(ctx, "Export failed: ${e.message}", android.widget.Toast.LENGTH_LONG).show()
-                        } finally {
-                            sharing = false
-                        }
-                    }
-                },
-            ) { Text(if (sharing) "Packing…" else "Share report (${lab.sessions})") }
+        Button(
+            onClick = { engine.startAutoTest(note, rounds, ab) },
+            enabled = !ui.opening && ui.error == null,
+            modifier = Modifier.padding(top = 8.dp),
+        ) { Text("▶ Start full test") }
+        lab.error?.let { Text(it, color = Color(0xFFFF8A65), fontSize = 12.sp) }
+        lab.lastZipPath?.let { path ->
+            Text("✅ Logs saved:", color = Color(0xFF81C784), fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp))
+            Text(path, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            Text("Open Files → Download → ProShotLab, or tap Share.", color = Dim, fontSize = 11.sp)
+            lab.lastZipUri?.let { uri ->
+                TextButton(onClick = {
+                    val send = Intent(Intent.ACTION_SEND).setType("application/zip")
+                        .putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    ctx.startActivity(Intent.createChooser(send, "Share test logs"))
+                }) { Text("Share zip") }
+            }
         }
     }
 }
