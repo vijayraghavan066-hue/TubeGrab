@@ -77,6 +77,7 @@ This repo now holds several of Vj's apps. Each folder is its own app with its ow
 | `gate/` | 🚪 Gate Remote | `GateRemote-release.apk` |
 | `tidy/` | 🧹 Phone Tidy | `PhoneTidy-release.apk` |
 | `proshot/` | 📷 ProShot | `ProShot-release.apk` |
+| `proshot/` (lab flavor) | 🧪 ProShot Lab | `ProShotLab-release.apk` |
 
 ## 🐝 Spell Bee Champ
 Kids' spelling bee trainer that works like the real competition.
@@ -184,6 +185,13 @@ biggest face (amber box), or the person you tap. Works for people far away too: 
 before looking for them. The blur is lighter near the person's feet and stronger farther away, like a real lens.
 Light / Medium / Strong. The original is saved next to the `_portrait` copy. Runs entirely on the phone using
 MediaPipe's selfie-segmentation model (Apache 2.0) through TensorFlow Lite. No Google Play services, no network.
+
+**🧪 ProShot Lab (1.4):** a separate test app (green icon, installs next to ProShot) for tuning. Start a test
+session: 5 s countdown, then 5–30 shots every 2–10 s using the current mode and chips. Each shot logs what the
+app saw (light, shake, motion, faces), what it chose and why, the camera's actual result metadata, timings and burst
+sharpness; it can also take the same moment with the phone's own auto settings for comparison, and saves the portrait
+cut-out masks. **Share report** zips the session (+ the app's logcat) to attach to a chat. Logs stay in the app's
+private storage until shared.
 
 **Manual mode:** ISO, shutter (up to 4 s), manual focus and white-balance presets, with a live light meter.
 It starts from Smart Pro's last choice so you can fine-tune it.

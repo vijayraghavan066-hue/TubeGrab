@@ -24,7 +24,7 @@ import java.net.URL
  */
 object Updater {
     private const val REPO = "vijayraghavan066-hue/TubeGrab"
-    private const val APK = "ProShot-release.apk"
+    private val APK = if (BuildConfig.LAB) "ProShotLab-release.apk" else "ProShot-release.apk"
 
     data class Release(val build: Long, val title: String, val apkUrl: String, val sizeBytes: Long)
 

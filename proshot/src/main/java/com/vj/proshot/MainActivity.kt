@@ -310,6 +310,7 @@ private fun CameraScreen(engine: CameraEngine) {
 
         // ---- info / controls
         Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())) {
+            if (BuildConfig.LAB) LabPanel(ui, engine)
             if (ui.portrait) {
                 Row(
                     Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
@@ -379,6 +380,84 @@ private fun CameraScreen(engine: CameraEngine) {
     }
 
     if (showAbout) AboutDialog(ui) { showAbout = false }
+}
+
+@Composable
+private fun LabPanel(ui: CamUi, engine: CameraEngine) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var count by remember { mutableStateOf(10) }
+    var interval by remember { mutableStateOf(3) }
+    var ab by remember { mutableStateOf(true) }
+    var note by remember { mutableStateOf("") }
+    var sharing by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { engine.refreshLab() }
+    val lab = ui.lab
+    Column(
+        Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp)
+            .border(1.dp, Color(0xFF4CAF50), RoundedCornerShape(10.dp)).padding(10.dp)
+    ) {
+        Text("🧪 Test session", color = Color(0xFF81C784), fontWeight = FontWeight.Bold)
+        if (lab.running) {
+            Text(
+                when {
+                    lab.shot == 0 -> "Starting in ${lab.countdown}… aim at the scene"
+                    lab.countdown > 0 -> "Shot ${lab.shot}/${lab.total} done · next in ${lab.countdown}s"
+                    else -> "Shot ${lab.shot}/${lab.total}…"
+                },
+                color = Color.White, fontSize = 16.sp, modifier = Modifier.padding(vertical = 6.dp),
+            )
+            Button(onClick = { engine.stopLab() }) { Text("Stop") }
+            return@Column
+        }
+        androidx.compose.material3.OutlinedTextField(
+            value = note, onValueChange = { note = it },
+            label = { Text("What are you shooting? (e.g. kids running indoors)") },
+            singleLine = true, modifier = Modifier.fillMaxWidth(),
+        )
+        Row(Modifier.padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("Shots", color = Color.White, fontSize = 13.sp, modifier = Modifier.width(56.dp))
+            listOf(5, 10, 20, 30).forEach { c -> Chip("$c", count == c) { count = c }; Spacer(Modifier.width(6.dp)) }
+        }
+        Row(Modifier.padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("Every", color = Color.White, fontSize = 13.sp, modifier = Modifier.width(56.dp))
+            listOf(2, 3, 5, 10).forEach { c -> Chip("${c}s", interval == c) { interval = c }; Spacer(Modifier.width(6.dp)) }
+        }
+        Row(Modifier.padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Chip(if (ab) "✓ Also shoot phone-auto to compare" else "Also shoot phone-auto to compare", ab) { ab = !ab }
+        }
+        Text(
+            "Uses the current mode and chips (Smart/Manual, 👤, 🏃, ×3, zoom). 5 s countdown first.",
+            color = Dim, fontSize = 11.sp, modifier = Modifier.padding(top = 4.dp),
+        )
+        Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Button(onClick = { engine.startLab(count, interval, ab, note) }) { Text("▶ Start test") }
+            Spacer(Modifier.width(10.dp))
+            TextButton(
+                enabled = lab.sessions > 0 && !sharing,
+                onClick = {
+                    sharing = true
+                    scope.launch {
+                        try {
+                            val latest = LabLog.sessions(ctx).firstOrNull() ?: return@launch
+                            val zip = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                LabLog.exportZip(ctx, latest)
+                            }
+                            val uri = androidx.core.content.FileProvider.getUriForFile(ctx, "${ctx.packageName}.files", zip)
+                            val send = Intent(Intent.ACTION_SEND).setType("application/zip")
+                                .putExtra(Intent.EXTRA_STREAM, uri)
+                                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            ctx.startActivity(Intent.createChooser(send, "Share test report"))
+                        } catch (e: Exception) {
+                            android.widget.Toast.makeText(ctx, "Export failed: ${e.message}", android.widget.Toast.LENGTH_LONG).show()
+                        } finally {
+                            sharing = false
+                        }
+                    }
+                },
+            ) { Text(if (sharing) "Packing…" else "Share report (${lab.sessions})") }
+        }
+    }
 }
 
 @Composable

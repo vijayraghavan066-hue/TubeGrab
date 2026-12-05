@@ -55,6 +55,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.Executor
+import org.json.JSONObject
 import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.max
@@ -109,6 +110,16 @@ data class CamUi(
     val portrait: Boolean = false,
     val blur: Float = 1f,
     val faces: List<FaceBox> = emptyList(),
+    val lab: LabUi = LabUi(),
+)
+
+/** ProShot Lab test session state. */
+data class LabUi(
+    val running: Boolean = false,
+    val shot: Int = 0,
+    val total: Int = 0,
+    val countdown: Int = 0,
+    val sessions: Int = 0,
 )
 
 /**
@@ -159,6 +170,9 @@ class CameraEngine(private val ctx: Context) {
     private var lastPublish = 0L
     private var tapFocusActive = false
     private var faceBoxes: List<FaceBox> = emptyList()
+    private var labJob: kotlinx.coroutines.Job? = null
+    private var labShot = 0
+    private var labAuto = false
 
     // ---------------------------------------------------------------- public API (any thread)
 
@@ -327,19 +341,74 @@ class CameraEngine(private val ctx: Context) {
     }
 
     fun shoot() {
-        scope.launch {
-            if (_ui.value.busy || session == null) return@launch
-            _ui.update { it.copy(busy = true, status = null) }
+        scope.launch { shootOnce() }
+    }
+
+    private suspend fun shootOnce() {
+        if (_ui.value.busy || session == null) {
+            if (LabLog.active) LabLog.shot(JSONObject().put("shot", labShot).put("skipped", "camera busy or not ready"))
+            return
+        }
+        _ui.update { it.copy(busy = true, status = null) }
+        try {
+            doShoot()
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "capture", e)
+            if (LabLog.active) LabLog.error("capture shot $labShot", e)
+            _ui.update { it.copy(status = "Capture failed: ${e.message ?: e.javaClass.simpleName}") }
+        } finally {
+            restorePreview()
+            _ui.update { it.copy(busy = false) }
+        }
+    }
+
+    // ---------------------------------------------------------------- ProShot Lab
+
+    fun refreshLab() {
+        _ui.update { it.copy(lab = it.lab.copy(sessions = LabLog.sessions(ctx).size)) }
+    }
+
+    /** Timed test: countdown, then [count] shots every [intervalSec] s, logging everything. */
+    fun startLab(count: Int, intervalSec: Int, abAuto: Boolean, note: String) {
+        if (labJob?.isActive == true) return
+        labJob = scope.launch {
+            val u = _ui.value
+            val settings = JSONObject()
+                .put("count", count).put("intervalSec", intervalSec).put("phoneAutoComparison", abAuto)
+                .put("mode", u.mode.name).put("portrait", u.portrait).put("blur", u.blur)
+                .put("bestOf3", u.bestOf3).put("actionLock", u.forceAction).put("raw", u.raw)
+                .put("zoom", u.zoom.toDouble()).put("front", u.front).put("manual", u.manual.toString())
+                .put("tapFocus", u.focusPoint?.let { "${it.x},${it.y}" } ?: "none")
+            LabLog.start(ctx, note, settings, chars, u.caps)
+            labAuto = abAuto
             try {
-                doShoot()
-            } catch (e: Exception) {
-                Log.e(TAG, "capture", e)
-                _ui.update { it.copy(status = "Capture failed: ${e.message ?: e.javaClass.simpleName}") }
+                for (k in 5 downTo 1) {
+                    _ui.update { it.copy(lab = it.lab.copy(running = true, shot = 0, total = count, countdown = k)) }
+                    delay(1000)
+                }
+                for (i in 1..count) {
+                    labShot = i
+                    _ui.update { it.copy(lab = it.lab.copy(shot = i, countdown = 0)) }
+                    shootOnce()
+                    if (i < count) for (k in intervalSec downTo 1) {
+                        _ui.update { it.copy(lab = it.lab.copy(countdown = k)) }
+                        delay(1000)
+                    }
+                }
+                _ui.update { it.copy(status = "Test done: tap Share report") }
             } finally {
-                restorePreview()
-                _ui.update { it.copy(busy = false) }
+                LabLog.end()
+                labShot = 0
+                labAuto = false
+                _ui.update { it.copy(lab = LabUi(sessions = LabLog.sessions(ctx).size)) }
             }
         }
+    }
+
+    fun stopLab() {
+        labJob?.cancel()
     }
 
     // ---------------------------------------------------------------- open / close
@@ -640,7 +709,9 @@ class CameraEngine(private val ctx: Context) {
         lastPublish = now
         val u = _ui.value
         val caps = u.caps ?: return
-        val plan = if (u.mode == Mode.SMART) SmartPro.decide(caps, currentInputs()) else u.plan
+        val inputs = currentInputs()
+        val plan = if (u.mode == Mode.SMART) SmartPro.decide(caps, inputs) else u.plan
+        if (LabLog.active) LabLog.tick(now, inputs, faceBoxes.size, motion.roll, motion.pitch, plan)
         _ui.update {
             it.copy(
                 plan = plan, histogram = stats.hist, meterEv = stats.meterEv(),
@@ -660,7 +731,29 @@ class CameraEngine(private val ctx: Context) {
         val dev = device ?: return
         val jr = jpegReader ?: return
         val smart = u.mode == Mode.SMART
-        val plan = if (smart) SmartPro.decide(caps, currentInputs()) else null
+        val inputs = currentInputs()
+        val plan = if (smart) SmartPro.decide(caps, inputs) else null
+        val lab = LabLog.active
+        val t0 = SystemClock.elapsedRealtime()
+        val log = JSONObject()
+        val times = JSONObject()
+        if (lab) {
+            log.put("shot", labShot).put("time", Date().toString()).put("mode", u.mode.name)
+            log.put("inputs", inputs.toString())
+            log.put("faces", faceBoxes.toString())
+            log.put("shakeAtPress", motion.shake.toDouble()).put("roll", motion.roll.toDouble()).put("pitch", motion.pitch.toDouble())
+            log.put("deviceOrientation", deviceOrientation)
+            log.put("flags", JSONObject().put("portrait", u.portrait).put("blur", u.blur.toDouble()).put("bestOf3", u.bestOf3)
+                .put("actionLock", u.forceAction).put("raw", u.raw).put("zoom", u.zoom.toDouble()).put("front", u.front)
+                .put("tapFocus", u.focusPoint?.let { "${it.x},${it.y}" } ?: "none"))
+            if (plan != null) log.put("plan", JSONObject()
+                .put("scene", plan.scene.name).put("expNs", plan.expNs).put("shutter", SmartPro.shutterLabelNs(plan.expNs))
+                .put("iso", plan.iso).put("evBias", plan.evBias.toDouble()).put("warmth", plan.warmth.toDouble())
+                .put("shadowLift", plan.shadowLift.toDouble()).put("sharpen", plan.sharpen).put("bestOf", plan.bestOf)
+                .put("steady", plan.steady).put("ev100", plan.ev100).put("tip", plan.tip ?: "")
+                .put("reasons", LabLog.json(plan.reasons)))
+            else log.put("manual", u.manual.toString())
+        }
 
         // Action: fire immediately. No waiting for a steady hand or a focus lock,
         // continuous autofocus keeps tracking the subject instead.
@@ -670,6 +763,7 @@ class CameraEngine(private val ctx: Context) {
             _ui.update { it.copy(status = "Hold still…") }
             val end = SystemClock.elapsedRealtime() + 700
             while (SystemClock.elapsedRealtime() < end && motion.shake > 0.035f) delay(25)
+            if (lab) times.put("shakeGuardMs", SystemClock.elapsedRealtime() - t0)
         }
 
         // 2) Lock focus (continuous AF / tap focus)
@@ -681,8 +775,9 @@ class CameraEngine(private val ctx: Context) {
             pb.set(CaptureRequest.CONTROL_AF_TRIGGER, CameraMetadata.CONTROL_AF_TRIGGER_START)
             s.capture(pb.build(), previewCb, handler)
             pb.set(CaptureRequest.CONTROL_AF_TRIGGER, CameraMetadata.CONTROL_AF_TRIGGER_IDLE)
-            withTimeoutOrNull(1200) { w.await() }
+            val afRes = withTimeoutOrNull(1200) { w.await() }
             afWaiter = null
+            if (lab) log.put("afLock", afRes?.toString() ?: "timeout")
         }
 
         // 3) Build the still request with custom settings
@@ -774,6 +869,8 @@ class CameraEngine(private val ctx: Context) {
         }
         _ui.update { it.copy(status = if (n > 1) "Shooting 3, keeping the sharpest…" else "Shooting…") }
         val req = b.build()
+        val tFire = SystemClock.elapsedRealtime()
+        if (lab) times.put("pressToFireMs", tFire - t0)
         if (n == 1) s.capture(req, cb, handler) else s.captureBurst(List(n) { req }, cb, handler)
         val timeout = expNs * n / 1_000_000L + 8000
         val frames = withTimeout(timeout) {
@@ -783,16 +880,27 @@ class CameraEngine(private val ctx: Context) {
             }
         }
 
-        val best = if (frames.size == 1) frames[0] else withContext(Dispatchers.Default) {
-            frames.maxBy { Saver.sharpness(it) }
+        if (lab) times.put("captureMs", SystemClock.elapsedRealtime() - tFire)
+        val resList = List(n) { withTimeoutOrNull(3000) { results.receive() } }
+        val scores = if (frames.size == 1 && !lab) listOf(0.0) else withContext(Dispatchers.Default) {
+            frames.map { Saver.sharpness(it) }
         }
+        val bestIdx = scores.indices.maxBy { scores[it] }
+        val best = frames[bestIdx]
         val name = "ProShot_" + SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
         val uri = withContext(Dispatchers.IO) { Saver.saveJpeg(ctx, best, "$name.jpg") }
+        val tag = "%02d".format(labShot)
+        if (lab) {
+            log.put("burst", n).put("sharpness", LabLog.json(scores)).put("kept", bestIdx)
+            log.put("result", LabLog.resultJson(resList.getOrNull(bestIdx)))
+            log.put("saved", name)
+            withContext(Dispatchers.IO) { LabLog.saveImage("${tag}_smart.jpg", best) }
+        }
 
         var rawSaved = false
         if (rawReader != null) {
             val img = withTimeoutOrNull(timeout) { raws.receive() }
-            val res = withTimeoutOrNull(timeout) { results.receive() }
+            val res = resList.firstOrNull()
             if (img != null && res != null) {
                 try {
                     withContext(Dispatchers.IO) { Saver.saveDng(ctx, c, res, img, orientation, "$name.dng") }
@@ -808,10 +916,22 @@ class CameraEngine(private val ctx: Context) {
         if (u.portrait && uri != null) {
             _ui.update { it.copy(status = "Blurring the background…") }
             val target = portraitTarget(u)
+            val tp = SystemClock.elapsedRealtime()
             val out = try {
-                withContext(Dispatchers.Default) { Portrait.render(ctx, best, target, u.blur) }
+                withContext(Dispatchers.Default) {
+                    Portrait.render(ctx, best, target, u.blur,
+                        debug = if (lab) ({ k: String, bmp: Bitmap -> LabLog.saveBitmap("${tag}_portrait_$k.png", bmp) }) else null)
+                }
             } catch (e: Throwable) {
-                Log.e(TAG, "portrait", e); null
+                Log.e(TAG, "portrait", e)
+                if (lab) LabLog.shot(JSONObject().put("shot", labShot).put("error", "portrait")
+                    .put("exception", Log.getStackTraceString(e)))
+                null
+            }
+            if (lab) {
+                log.put("portrait", JSONObject().put("target", target.toString()).put("ms", SystemClock.elapsedRealtime() - tp)
+                    .put("found", out != null))
+                if (out != null) withContext(Dispatchers.IO) { LabLog.saveImage("${tag}_portrait.jpg", out) }
             }
             if (out != null) {
                 portraitUri = withContext(Dispatchers.IO) { Saver.saveJpeg(ctx, out, "${name}_portrait.jpg") }
@@ -830,6 +950,40 @@ class CameraEngine(private val ctx: Context) {
             else -> "Saved"
         }
         _ui.update { it.copy(thumb = thumb ?: it.thumb, lastUri = portraitUri ?: uri ?: it.lastUri, status = msg) }
+
+        if (lab) {
+            times.put("totalMs", SystemClock.elapsedRealtime() - t0)
+            log.put("timings", times).put("message", msg)
+            // Same moment with the phone's own auto settings, for comparison
+            if (labAuto) {
+                try {
+                    val ab = dev.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE)
+                    ab.addTarget(jr.surface)
+                    ab.set(CaptureRequest.CONTROL_MODE, CameraMetadata.CONTROL_MODE_AUTO)
+                    ab.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_ON)
+                    ab.set(CaptureRequest.CONTROL_AWB_MODE, CameraMetadata.CONTROL_AWB_MODE_AUTO)
+                    ab.set(CaptureRequest.CONTROL_AF_MODE, afMode)
+                    if (Build.VERSION.SDK_INT >= 30 && u.zoomSteps.size > 1) ab.set(CaptureRequest.CONTROL_ZOOM_RATIO, u.zoom)
+                    ab.set(CaptureRequest.JPEG_ORIENTATION, orientation)
+                    ab.set(CaptureRequest.JPEG_QUALITY, 95.toByte())
+                    while (jpegs.tryReceive().isSuccess) { /* drop */ }
+                    val abRes = Channel<TotalCaptureResult>(Channel.UNLIMITED)
+                    s.capture(ab.build(), object : CameraCaptureSession.CaptureCallback() {
+                        override fun onCaptureCompleted(s: CameraCaptureSession, r: CaptureRequest, result: TotalCaptureResult) {
+                            abRes.trySend(result)
+                        }
+                    }, handler)
+                    val jp = withTimeout(8000) { jpegs.receive() }
+                    val rr = withTimeoutOrNull(3000) { abRes.receive() }
+                    log.put("phoneAuto", JSONObject().put("result", LabLog.resultJson(rr))
+                        .put("sharpness", withContext(Dispatchers.Default) { Saver.sharpness(jp) }))
+                    withContext(Dispatchers.IO) { LabLog.saveImage("${tag}_phoneauto.jpg", jp) }
+                } catch (e: Exception) {
+                    log.put("phoneAutoError", Log.getStackTraceString(e))
+                }
+            }
+            LabLog.shot(log)
+        }
     }
 
     /**

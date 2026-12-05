@@ -46,7 +46,10 @@ object Portrait {
 
     /** Returns the portrait as JPEG bytes (EXIF copied from the original), or null if no person found. */
     @Synchronized
-    fun render(ctx: Context, jpeg: ByteArray, target: Target, strength: Float): ByteArray? {
+    fun render(
+        ctx: Context, jpeg: ByteArray, target: Target, strength: Float,
+        debug: ((String, Bitmap) -> Unit)? = null,
+    ): ByteArray? {
         val full = decodeUpright(jpeg) ?: return null
         try {
             val fw = full.width; val fh = full.height
@@ -97,6 +100,15 @@ object Portrait {
             // 3) edge refinement
             val m = guided(gray, mask, ww, wh, 6, 1e-3f)
             for (i in 0 until n) m[i] = ((m[i] - 0.5f) * 1.6f + 0.5f).coerceIn(0f, 1f)
+            if (debug != null) {
+                // Final cut-out (white = kept sharp) and the raw model output, for tuning
+                val vis = IntArray(n) { val v = (m[it] * 255).toInt(); (0xFF shl 24) or (v shl 16) or (v shl 8) or v }
+                val raw = IntArray(n) { val v = (mask[it] * 255).toInt(); (0xFF shl 24) or (v shl 16) or (v shl 8) or v }
+                for ((k, arr) in listOf("mask" to vis, "model" to raw)) {
+                    val b = Bitmap.createBitmap(arr, ww, wh, Bitmap.Config.ARGB_8888)
+                    debug(k, b); b.recycle()
+                }
+            }
 
             // 4) background blur (masked), two strengths mixed by a depth guess
             val r = max(2, (min(ww, wh) / 70f * strength).toInt())

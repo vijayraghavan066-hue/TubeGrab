@@ -15,7 +15,7 @@ android {
         // Same build number as the rest of the repo (CI passes -PbuildNumber)
         val buildNumber = (project.findProperty("buildNumber") as String?)?.toIntOrNull() ?: 1
         versionCode = buildNumber
-        versionName = "1.3 (build $buildNumber)"
+        versionName = "1.4 (build $buildNumber)"
         // Phones only (drops x86 emulator libraries from the APK)
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
     }
@@ -33,6 +33,30 @@ android {
         }
     }
 
+    // Two apps from one codebase: ProShot, and ProShot Lab (test sessions + full logging).
+    // Lab has its own app id so both can be installed side by side.
+    flavorDimensions += "edition"
+    productFlavors {
+        create("full") {
+            dimension = "edition"
+            buildConfigField("boolean", "LAB", "false")
+        }
+        create("lab") {
+            dimension = "edition"
+            applicationIdSuffix = ".lab"
+            buildConfigField("boolean", "LAB", "true")
+        }
+    }
+
+    // Keep the release file names the in-app updater looks for
+    applicationVariants.all {
+        val variant = this
+        outputs.all {
+            (this as com.android.build.gradle.internal.api.BaseVariantOutputImpl).outputFileName =
+                (if (variant.flavorName == "lab") "ProShotLab" else "ProShot") + "-${variant.buildType.name}.apk"
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = false
@@ -45,7 +69,10 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     kotlinOptions { jvmTarget = "17" }
-    buildFeatures { compose = true }
+    buildFeatures {
+        compose = true
+        buildConfig = true
+    }
     lint {
         abortOnError = false
         checkReleaseBuilds = false
