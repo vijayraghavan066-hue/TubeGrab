@@ -172,6 +172,10 @@ Photos go to `Pictures/ProShot`; nothing is uploaded, no analytics. The only net
   1/500–1/1000 s, lets ISO go higher (a little grain beats blur) and fires instantly with continuous autofocus.
   Handheld shots never go slower than 1/60 s (1/250 s if anything in the frame moves). **🏃 Action lock** forces
   1/1000 s for kids, pets, sports and cars.
+- **People in shade (1.2):** a group under a roof or tree with bright sky/arches behind is exposed for the people
+  (+0.3 EV) while the tone curve holds back the bright background, instead of darkening everything.
+- **Level guide (1.2):** a line in the middle turns green when the phone is straight, and a hint appears when the
+  phone is pointing up (walls and poles would lean).
 - **Shake guard + ×3:** waits up to 0.7 s for a steady moment, shoots a burst of 3 and keeps the sharpest frame.
 - Tap the scene card to see **why** each setting was chosen.
 

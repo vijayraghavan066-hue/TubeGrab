@@ -105,7 +105,10 @@ object SmartPro {
         val moving = i.forceAction || i.subjectMotion >= 0.06f
         val fast = i.subjectMotion >= 0.2f
         val someMotion = i.subjectMotion >= 0.03f
-        val highDr = i.clipped >= 0.04f && i.shadows >= 0.15f
+        val people = i.faceFrac >= 0.002f   // even small faces in a group shot
+        // Bright background (sky, open arches) with the subject in shade
+        val highDr = (i.clipped >= 0.04f && i.shadows >= 0.15f) ||
+            (people && i.clipped >= 0.015f && i.shadows >= 0.05f)
         val close = c.minFocusDiopters > 0f && i.focusDiopters >= max(4f, c.minFocusDiopters * 0.4f)
 
         val scene = when {
@@ -129,7 +132,8 @@ object SmartPro {
             reasons += "Camera meter maxed out in the dark → adding %+.1f EV".format(log2(boost))
         }
         val bias = when (scene) {
-            Scene.BACKLIT -> -0.7f
+            // People in shade: expose for them and let the tone curve hold the bright background
+            Scene.BACKLIT -> if (people) 0.3f else -0.7f
             Scene.NIGHT -> -0.5f
             Scene.NIGHT_TRIPOD -> -0.3f
             Scene.LANDSCAPE -> if (i.clipped > 0.02f) -0.3f else 0f
@@ -208,7 +212,8 @@ object SmartPro {
         else "ISO $isoI needed for brightness at that shutter"
 
         if (bias != 0f) reasons += when (scene) {
-            Scene.BACKLIT -> "%+.1f EV keeps the bright sky, shadows lifted".format(bias)
+            Scene.BACKLIT -> if (people) "%+.1f EV for the people in shade, bright background held back by the tone curve".format(bias)
+                else "%+.1f EV keeps the bright sky, shadows lifted".format(bias)
             Scene.NIGHT, Scene.NIGHT_TRIPOD -> "%+.1f EV so night looks like night (less noise)".format(bias)
             Scene.PORTRAIT -> "%+.1f EV to brighten faces".format(bias)
             else -> "%+.1f EV to protect highlights".format(bias)

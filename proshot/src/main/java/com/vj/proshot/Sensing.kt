@@ -16,12 +16,24 @@ import kotlin.math.sqrt
 class MotionSensor(ctx: Context) : SensorEventListener {
     private val sm = ctx.getSystemService(SensorManager::class.java)
     private val gyro: Sensor? = sm?.getDefaultSensor(Sensor.TYPE_GYROSCOPE)
+    private val gravity: Sensor? = sm?.getDefaultSensor(Sensor.TYPE_GRAVITY)
+        ?: sm?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
+
+    /** Side-to-side tilt from level, degrees (works in portrait and landscape). */
+    @Volatile var roll = 0f
+        private set
+    /** + = camera pointing up, − = pointing down, degrees. */
+    @Volatile var pitch = 0f
+        private set
+    @Volatile var hasLevel = false
+        private set
 
     @Volatile var shake = 0.03f
         private set
     @Volatile private var stillSince = SystemClock.elapsedRealtime()
 
     fun start() {
+        gravity?.let { sm?.registerListener(this, it, SensorManager.SENSOR_DELAY_UI) }
         val g = gyro ?: return
         stillSince = SystemClock.elapsedRealtime()
         sm?.registerListener(this, g, SensorManager.SENSOR_DELAY_GAME)
@@ -37,6 +49,16 @@ class MotionSensor(ctx: Context) : SensorEventListener {
 
     override fun onSensorChanged(e: SensorEvent) {
         val x = e.values[0]; val y = e.values[1]; val z = e.values[2]
+        if (e.sensor.type != Sensor.TYPE_GYROSCOPE) {
+            val a = Math.toDegrees(kotlin.math.atan2(x.toDouble(), y.toDouble())).toFloat()
+            val snapped = Math.round(a / 90f) * 90f
+            val r = a - snapped
+            val pz = Math.toDegrees(kotlin.math.atan2(z.toDouble(), sqrt((x * x + y * y).toDouble()))).toFloat()
+            roll = roll * 0.7f + r * 0.3f
+            pitch = pitch * 0.7f + pz * 0.3f
+            hasLevel = true
+            return
+        }
         val m = sqrt(x * x + y * y + z * z)
         shake = shake * 0.85f + m * 0.15f
         if (shake > 0.012f) stillSince = SystemClock.elapsedRealtime()

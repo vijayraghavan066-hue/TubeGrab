@@ -222,6 +222,19 @@ private fun CameraScreen(engine: CameraEngine) {
                         drawLine(c, Offset(0f, size.height * k / 3), Offset(size.width, size.height * k / 3), 1.5f)
                     }
                 }
+                // Level guide: line turns green when the phone is straight
+                if (showGrid && ui.hasLevel && kotlin.math.abs(ui.pitch) < 45f) {
+                    val level = kotlin.math.abs(ui.roll) < 1f
+                    val col = if (level) Color(0xFF66BB6A) else Color.White.copy(alpha = 0.8f)
+                    val cx = size.width / 2; val cy = size.height / 2
+                    val len = size.width * 0.18f
+                    val rad = Math.toRadians(-ui.roll.toDouble())
+                    val dx = (kotlin.math.cos(rad) * len).toFloat(); val dy = (kotlin.math.sin(rad) * len).toFloat()
+                    drawLine(col, Offset(cx - dx, cy - dy), Offset(cx + dx, cy + dy), if (level) 4f else 3f)
+                    if (!level) {
+                        drawLine(Color.White.copy(alpha = 0.35f), Offset(cx - len, cy), Offset(cx + len, cy), 1.5f)
+                    }
+                }
                 ui.focusPoint?.let { p ->
                     drawCircle(Amber, radius = 44f, center = Offset(p.x * size.width, p.y * size.height), style = Stroke(3f))
                 }
@@ -242,6 +255,14 @@ private fun CameraScreen(engine: CameraEngine) {
                         )
                     }
                 }
+            }
+            if (ui.hasLevel && ui.pitch > 10f && ui.pitch < 45f) {
+                Text(
+                    "Pointing up ${ui.pitch.roundToInt()}° · walls and poles will lean. Hold the phone upright (step back or zoom out).",
+                    color = Color.White, fontSize = 11.sp,
+                    modifier = Modifier.align(Alignment.BottomCenter).padding(8.dp)
+                        .background(Color.Black.copy(alpha = 0.55f), RoundedCornerShape(4.dp)).padding(5.dp),
+                )
             }
             if (ui.focusPoint != null) {
                 Text(

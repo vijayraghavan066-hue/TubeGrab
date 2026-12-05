@@ -99,6 +99,9 @@ data class CamUi(
     val zoom: Float = 1f,
     val front: Boolean = false,
     val focusPoint: PointF? = null,
+    val roll: Float = 0f,
+    val pitch: Float = 0f,
+    val hasLevel: Boolean = false,
 )
 
 /**
@@ -601,12 +604,17 @@ class CameraEngine(private val ctx: Context) {
 
     private fun publish() {
         val now = SystemClock.elapsedRealtime()
-        if (now - lastPublish < 250) return
+        if (now - lastPublish < 120) return
         lastPublish = now
         val u = _ui.value
         val caps = u.caps ?: return
         val plan = if (u.mode == Mode.SMART) SmartPro.decide(caps, currentInputs()) else u.plan
-        _ui.update { it.copy(plan = plan, histogram = stats.hist, meterEv = stats.meterEv()) }
+        _ui.update {
+            it.copy(
+                plan = plan, histogram = stats.hist, meterEv = stats.meterEv(),
+                roll = motion.roll, pitch = motion.pitch, hasLevel = motion.hasLevel,
+            )
+        }
     }
 
     // ---------------------------------------------------------------- capture
