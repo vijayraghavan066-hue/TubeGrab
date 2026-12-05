@@ -1,0 +1,885 @@
+package com.vj.proshot
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.content.Context
+import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.ImageFormat
+import android.graphics.PointF
+import android.graphics.Rect
+import android.graphics.SurfaceTexture
+import android.hardware.camera2.CameraCaptureSession
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraDevice
+import android.hardware.camera2.CameraManager
+import android.hardware.camera2.CameraMetadata
+import android.hardware.camera2.CaptureFailure
+import android.hardware.camera2.CaptureRequest
+import android.hardware.camera2.CaptureResult
+import android.hardware.camera2.TotalCaptureResult
+import android.hardware.camera2.params.ColorSpaceTransform
+import android.hardware.camera2.params.MeteringRectangle
+import android.hardware.camera2.params.OutputConfiguration
+import android.hardware.camera2.params.RggbChannelVector
+import android.hardware.camera2.params.SessionConfiguration
+import android.hardware.camera2.params.TonemapCurve
+import android.media.Image
+import android.media.ImageReader
+import android.net.Uri
+import android.os.Build
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.SystemClock
+import android.util.Log
+import android.util.Range
+import android.util.Size
+import android.util.SizeF
+import android.view.Surface
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.android.asCoroutineDispatcher
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.concurrent.Executor
+import kotlin.math.hypot
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
+
+enum class Mode { SMART, MANUAL }
+
+enum class WbPreset(val label: String, val awbMode: Int) {
+    AUTO("Auto", CameraMetadata.CONTROL_AWB_MODE_AUTO),
+    DAYLIGHT("☀ Sun", CameraMetadata.CONTROL_AWB_MODE_DAYLIGHT),
+    CLOUDY("☁ Cloud", CameraMetadata.CONTROL_AWB_MODE_CLOUDY_DAYLIGHT),
+    SHADE("⛱ Shade", CameraMetadata.CONTROL_AWB_MODE_SHADE),
+    TUNGSTEN("💡 Bulb", CameraMetadata.CONTROL_AWB_MODE_INCANDESCENT),
+    FLUORESCENT("🔆 Tube", CameraMetadata.CONTROL_AWB_MODE_FLUORESCENT),
+}
+
+/** Manual mode settings. focus < 0 = autofocus. */
+data class ManualSettings(
+    val iso: Int = 100,
+    val expNs: Long = 8_000_000L,
+    val focus: Float = -1f,
+    val wb: WbPreset = WbPreset.AUTO,
+)
+
+data class CamUi(
+    val opening: Boolean = true,
+    val error: String? = null,
+    val caps: Caps? = null,
+    val mode: Mode = Mode.SMART,
+    val manual: ManualSettings = ManualSettings(),
+    val plan: Plan? = null,
+    val meterEv: Float = 0f,
+    val histogram: FloatArray? = null,
+    val raw: Boolean = false,
+    val bestOf3: Boolean = true,
+    val busy: Boolean = false,
+    val status: String? = null,
+    val thumb: Bitmap? = null,
+    val lastUri: Uri? = null,
+    val zoomSteps: List<Float> = listOf(1f),
+    val zoom: Float = 1f,
+    val front: Boolean = false,
+    val focusPoint: PointF? = null,
+)
+
+/**
+ * Camera2 engine. Everything runs on one camera thread (handler + coroutine scope),
+ * so state needs no locking. The preview runs the phone's own auto-exposure as a light
+ * meter; at the shutter press Smart Pro turns that reading into custom manual settings.
+ */
+class CameraEngine(private val ctx: Context) {
+    private val mgr = ctx.getSystemService(Context.CAMERA_SERVICE) as CameraManager
+    private val thread = HandlerThread("ProShotCam").apply { start() }
+    private val handler = Handler(thread.looper)
+    private val executor = Executor { handler.post(it) }
+    private val scope = CoroutineScope(SupervisorJob() + handler.asCoroutineDispatcher())
+
+    private val _ui = MutableStateFlow(CamUi())
+    val ui: StateFlow<CamUi> = _ui.asStateFlow()
+
+    private val motion = MotionSensor(ctx)
+    private val stats = FrameStats()
+
+    @Volatile var deviceOrientation = 0
+
+    private var surfaceTexture: SurfaceTexture? = null
+    private var running = false
+    private var opening = false
+    private var device: CameraDevice? = null
+    private var session: CameraCaptureSession? = null
+    private var chars: CameraCharacteristics? = null
+    private var previewSurface: Surface? = null
+    private var jpegReader: ImageReader? = null
+    private var rawReader: ImageReader? = null
+    private var yuvReader: ImageReader? = null
+    private var noAnalysis = false
+    private var previewBuilder: CaptureRequest.Builder? = null
+    private var jpegMinFrameNs = 0L
+    private var fpsMaxExpNs = 66_000_000L
+    private var jpegs = Channel<ByteArray>(Channel.UNLIMITED)
+    private var raws = Channel<Image>(Channel.UNLIMITED)
+
+    // Latest readings from the preview
+    private var aeExpNs = 10_000_000L
+    private var aeIso = 100
+    private var focusDiopters = 0f
+    private var faceFrac = 0f
+    private var awbGains: RggbChannelVector? = null
+    private var awbTransform: ColorSpaceTransform? = null
+    private var afWaiter: CompletableDeferred<Int>? = null
+    private var lastPublish = 0L
+    private var tapFocusActive = false
+
+    // ---------------------------------------------------------------- public API (any thread)
+
+    fun surfaceReady(st: SurfaceTexture) {
+        scope.launch { surfaceTexture = st; maybeOpen() }
+    }
+
+    fun surfaceGone(st: SurfaceTexture) {
+        scope.launch {
+            closeCamera()
+            if (surfaceTexture === st) surfaceTexture = null
+            st.release()
+        }
+    }
+
+    fun start() {
+        scope.launch { running = true; motion.start(); maybeOpen() }
+    }
+
+    fun stop() {
+        scope.launch { running = false; motion.stop(); closeCamera() }
+    }
+
+    fun release() {
+        scope.launch { closeCamera(); thread.quitSafely() }
+    }
+
+    fun setMode(m: Mode) {
+        scope.launch {
+            val u = _ui.value
+            if (u.mode == m) return@launch
+            if (m == Mode.MANUAL) {
+                // Start manual where Smart Pro was, so you can tweak its choice
+                val p = u.plan
+                val ms = u.manual.copy(iso = p?.iso ?: aeIso, expNs = p?.expNs ?: aeExpNs)
+                _ui.update { it.copy(mode = m, manual = ms) }
+            } else {
+                _ui.update { it.copy(mode = m) }
+            }
+            applyModeToPreview(); repeat()
+        }
+    }
+
+    fun setManual(ms: ManualSettings) {
+        scope.launch {
+            _ui.update { it.copy(manual = ms) }
+            applyModeToPreview(); repeat()
+        }
+    }
+
+    fun toggleRaw() {
+        scope.launch {
+            val caps = _ui.value.caps ?: return@launch
+            if (!caps.raw) return@launch
+            _ui.update { it.copy(raw = !it.raw) }
+            closeCamera(); maybeOpen()
+        }
+    }
+
+    fun toggleBest() {
+        _ui.update { it.copy(bestOf3 = !it.bestOf3) }
+    }
+
+    fun flip() {
+        scope.launch {
+            _ui.update { it.copy(front = !it.front, raw = false, zoom = 1f) }
+            closeCamera(); maybeOpen()
+        }
+    }
+
+    fun setZoom(z: Float) {
+        scope.launch {
+            _ui.update { it.copy(zoom = z) }
+            val b = previewBuilder ?: return@launch
+            if (Build.VERSION.SDK_INT >= 30) b.set(CaptureRequest.CONTROL_ZOOM_RATIO, z)
+            repeat()
+        }
+    }
+
+    fun clearStatus() {
+        _ui.update { it.copy(status = null) }
+    }
+
+    /** Tap on the preview: focus and meter on that spot. nx, ny are 0..1 in the portrait preview. */
+    fun tapFocus(nx: Float, ny: Float) {
+        scope.launch {
+            val c = chars ?: return@launch
+            val b = previewBuilder ?: return@launch
+            val s = session ?: return@launch
+            val caps = _ui.value.caps ?: return@launch
+            if (_ui.value.busy) return@launch
+            val active = c.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE) ?: return@launch
+            val so = c.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90
+            val front = _ui.value.front
+            val vx = if (front) 1f - nx else nx
+            val (sx, sy) = when (so) {
+                90 -> ny to 1f - vx
+                180 -> 1f - vx to 1f - ny
+                270 -> 1f - ny to vx
+                else -> vx to ny
+            }
+            val z = _ui.value.zoom.coerceAtLeast(0.1f)
+            val cw = active.width() / max(z, 1f)
+            val ch = active.height() / max(z, 1f)
+            val left = active.centerX() - cw / 2
+            val top = active.centerY() - ch / 2
+            val cx = (left + sx * cw).roundToInt()
+            val cy = (top + sy * ch).roundToInt()
+            val half = (active.width() / 16f / max(z, 1f)).roundToInt()
+            val r = Rect(
+                (cx - half).coerceIn(active.left, active.right - 1),
+                (cy - half).coerceIn(active.top, active.bottom - 1),
+                (cx + half).coerceIn(active.left + 1, active.right),
+                (cy + half).coerceIn(active.top + 1, active.bottom),
+            )
+            val regions = arrayOf(MeteringRectangle(r, MeteringRectangle.METERING_WEIGHT_MAX - 1))
+            if (caps.maxAfRegions > 0) b.set(CaptureRequest.CONTROL_AF_REGIONS, regions)
+            if (caps.maxAeRegions > 0) b.set(CaptureRequest.CONTROL_AE_REGIONS, regions)
+            val manualFocus = _ui.value.mode == Mode.MANUAL && _ui.value.manual.focus >= 0f
+            try {
+                if (!manualFocus) {
+                    b.set(CaptureRequest.CONTROL_AF_MODE, CameraMetadata.CONTROL_AF_MODE_AUTO)
+                    b.set(CaptureRequest.CONTROL_AF_TRIGGER, CameraMetadata.CONTROL_AF_TRIGGER_CANCEL)
+                    s.capture(b.build(), previewCb, handler)
+                    b.set(CaptureRequest.CONTROL_AF_TRIGGER, CameraMetadata.CONTROL_AF_TRIGGER_START)
+                    s.capture(b.build(), previewCb, handler)
+                    b.set(CaptureRequest.CONTROL_AF_TRIGGER, CameraMetadata.CONTROL_AF_TRIGGER_IDLE)
+                    tapFocusActive = true
+                }
+                repeat()
+            } catch (e: Exception) {
+                Log.w(TAG, "tap focus", e)
+            }
+            _ui.update { it.copy(focusPoint = PointF(nx, ny)) }
+        }
+    }
+
+    fun resetFocus() {
+        scope.launch {
+            val b = previewBuilder ?: return@launch
+            val s = session ?: return@launch
+            b.set(CaptureRequest.CONTROL_AF_REGIONS, null)
+            b.set(CaptureRequest.CONTROL_AE_REGIONS, null)
+            tapFocusActive = false
+            applyModeToPreview()
+            try {
+                b.set(CaptureRequest.CONTROL_AF_TRIGGER, CameraMetadata.CONTROL_AF_TRIGGER_CANCEL)
+                s.capture(b.build(), previewCb, handler)
+                b.set(CaptureRequest.CONTROL_AF_TRIGGER, CameraMetadata.CONTROL_AF_TRIGGER_IDLE)
+            } catch (_: Exception) {}
+            repeat()
+            _ui.update { it.copy(focusPoint = null) }
+        }
+    }
+
+    fun shoot() {
+        scope.launch {
+            if (_ui.value.busy || session == null) return@launch
+            _ui.update { it.copy(busy = true, status = null) }
+            try {
+                doShoot()
+            } catch (e: Exception) {
+                Log.e(TAG, "capture", e)
+                _ui.update { it.copy(status = "Capture failed: ${e.message ?: e.javaClass.simpleName}") }
+            } finally {
+                restorePreview()
+                _ui.update { it.copy(busy = false) }
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- open / close
+
+    @SuppressLint("MissingPermission")
+    private fun maybeOpen() {
+        if (!running || surfaceTexture == null || device != null || opening) return
+        if (ctx.checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) return
+        val front = _ui.value.front
+        val id = pickCamera(front)
+        if (id == null) {
+            _ui.update { it.copy(error = if (front) "No front camera" else "No camera found") }
+            return
+        }
+        val c = mgr.getCameraCharacteristics(id)
+        chars = c
+        val caps = readCaps(c)
+        val steps = zoomSteps(c)
+        _ui.update {
+            it.copy(
+                opening = true, error = null, caps = caps, zoomSteps = steps,
+                zoom = if (it.zoom in steps) it.zoom else 1f,
+                raw = it.raw && caps.raw, focusPoint = null,
+                mode = if (!caps.manualSensor) Mode.SMART else it.mode,
+            )
+        }
+        opening = true
+        try {
+            mgr.openCamera(id, executor, object : CameraDevice.StateCallback() {
+                override fun onOpened(d: CameraDevice) {
+                    opening = false
+                    if (!running || surfaceTexture == null) { d.close(); return }
+                    device = d
+                    createSession()
+                }
+
+                override fun onDisconnected(d: CameraDevice) {
+                    opening = false
+                    d.close()
+                    if (device === d) device = null
+                }
+
+                override fun onError(d: CameraDevice, error: Int) {
+                    opening = false
+                    d.close()
+                    if (device === d) device = null
+                    _ui.update { it.copy(error = "Camera error ($error). Close other camera apps and reopen ProShot.") }
+                }
+            })
+        } catch (e: Exception) {
+            opening = false
+            _ui.update { it.copy(error = "Can't open camera: ${e.message}") }
+        }
+    }
+
+    private fun closeCamera() {
+        afWaiter?.cancel(); afWaiter = null
+        try { session?.close() } catch (_: Exception) {}
+        session = null
+        try { device?.close() } catch (_: Exception) {}
+        device = null
+        jpegReader?.close(); jpegReader = null
+        rawReader?.close(); rawReader = null
+        yuvReader?.close(); yuvReader = null
+        previewSurface?.release(); previewSurface = null
+        previewBuilder = null
+        tapFocusActive = false
+        stats.reset()
+        jpegs.close(); raws.close()
+        jpegs = Channel(Channel.UNLIMITED)
+        raws = Channel(Channel.UNLIMITED)
+    }
+
+    private fun pickCamera(front: Boolean): String? {
+        val want = if (front) CameraCharacteristics.LENS_FACING_FRONT else CameraCharacteristics.LENS_FACING_BACK
+        return mgr.cameraIdList.firstOrNull {
+            mgr.getCameraCharacteristics(it).get(CameraCharacteristics.LENS_FACING) == want
+        }
+    }
+
+    private fun createSession() {
+        val dev = device ?: return
+        val c = chars ?: return
+        val st = surfaceTexture ?: return
+        val caps = _ui.value.caps ?: return
+        val map = c.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP) ?: return
+
+        val pv = pick43(map.getOutputSizes(SurfaceTexture::class.java), maxW = 1440, largest = true)
+        st.setDefaultBufferSize(pv.width, pv.height)
+        val ps = Surface(st)
+        previewSurface = ps
+
+        val jpegSize = pick43(map.getOutputSizes(ImageFormat.JPEG), maxW = Int.MAX_VALUE, largest = true)
+        jpegMinFrameNs = map.getOutputMinFrameDuration(ImageFormat.JPEG, jpegSize)
+        val jr = ImageReader.newInstance(jpegSize.width, jpegSize.height, ImageFormat.JPEG, 4)
+        val jch = jpegs
+        jr.setOnImageAvailableListener({ r ->
+            val img = try { r.acquireNextImage() } catch (_: Exception) { null } ?: return@setOnImageAvailableListener
+            img.use {
+                val buf = it.planes[0].buffer
+                val bytes = ByteArray(buf.remaining())
+                buf.get(bytes)
+                jch.trySend(bytes)
+            }
+        }, handler)
+        jpegReader = jr
+
+        val wantRaw = _ui.value.raw && caps.raw
+        rawReader = if (wantRaw) {
+            val rs = map.getOutputSizes(ImageFormat.RAW_SENSOR).maxBy { it.width.toLong() * it.height }
+            val rch = raws
+            ImageReader.newInstance(rs.width, rs.height, ImageFormat.RAW_SENSOR, 2).apply {
+                setOnImageAvailableListener({ r ->
+                    val img = try { r.acquireNextImage() } catch (_: Exception) { null }
+                    if (img != null && rch.trySend(img).isFailure) img.close()
+                }, handler)
+            }
+        } else null
+
+        // Small YUV stream for brightness stats + motion. RAW + JPEG + preview + YUV isn't
+        // guaranteed on all phones, so it's left out while RAW is on.
+        yuvReader = if (!wantRaw && !noAnalysis) {
+            val ys = pick43(map.getOutputSizes(ImageFormat.YUV_420_888), maxW = 640, largest = false, minW = 320)
+            ImageReader.newInstance(ys.width, ys.height, ImageFormat.YUV_420_888, 2).apply {
+                setOnImageAvailableListener({ r ->
+                    val img = try { r.acquireLatestImage() } catch (_: Exception) { null }
+                    img?.use { stats.update(it, motion.shake) }
+                }, handler)
+            }
+        } else null
+
+        val outs = listOfNotNull(ps, jr.surface, rawReader?.surface, yuvReader?.surface).map { OutputConfiguration(it) }
+        val cfg = SessionConfiguration(SessionConfiguration.SESSION_REGULAR, outs, executor,
+            object : CameraCaptureSession.StateCallback() {
+                override fun onConfigured(s: CameraCaptureSession) {
+                    if (device !== dev) { s.close(); return }
+                    session = s
+                    buildPreview()
+                    repeat()
+                    _ui.update { it.copy(opening = false) }
+                }
+
+                override fun onConfigureFailed(s: CameraCaptureSession) {
+                    if (yuvReader != null && !noAnalysis) {
+                        // Retry without the analysis stream
+                        noAnalysis = true
+                        val keep = _ui.value
+                        closeCamera()
+                        _ui.value = keep
+                        maybeOpen()
+                    } else {
+                        _ui.update { it.copy(error = "This camera setup isn't supported on this phone. Try turning RAW off.") }
+                    }
+                }
+            })
+        try {
+            dev.createCaptureSession(cfg)
+        } catch (e: Exception) {
+            _ui.update { it.copy(error = "Camera setup failed: ${e.message}") }
+        }
+    }
+
+    // ---------------------------------------------------------------- preview
+
+    private fun buildPreview() {
+        val dev = device ?: return
+        val c = chars ?: return
+        val caps = _ui.value.caps ?: return
+        val b = dev.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW)
+        previewSurface?.let { b.addTarget(it) }
+        yuvReader?.let { b.addTarget(it.surface) }
+        b.set(CaptureRequest.CONTROL_MODE, CameraMetadata.CONTROL_MODE_AUTO)
+        if (caps.faceMode != CameraMetadata.STATISTICS_FACE_DETECT_MODE_OFF) {
+            b.set(CaptureRequest.STATISTICS_FACE_DETECT_MODE, caps.faceMode)
+        }
+        if (caps.hasOis) {
+            b.set(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE, CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON)
+        }
+        // Let auto-exposure go down to the lowest fps so its reading stays accurate in the dark
+        val ranges = c.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)
+        val fps = ranges?.filter { it.upper == 30 }?.minByOrNull { it.lower } ?: ranges?.firstOrNull()
+        if (fps != null) {
+            b.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, fps)
+            fpsMaxExpNs = 1_000_000_000L / max(fps.lower, 1)
+        }
+        if (Build.VERSION.SDK_INT >= 30 && _ui.value.zoomSteps.size > 1) {
+            b.set(CaptureRequest.CONTROL_ZOOM_RATIO, _ui.value.zoom)
+        }
+        previewBuilder = b
+        applyModeToPreview()
+    }
+
+    private fun applyModeToPreview() {
+        val b = previewBuilder ?: return
+        val u = _ui.value
+        val caps = u.caps ?: return
+        val continuousAf = if (caps.afContinuous) CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_PICTURE
+        else CameraMetadata.CONTROL_AF_MODE_AUTO
+        if (u.mode == Mode.MANUAL && caps.manualSensor) {
+            val m = u.manual
+            // Show long exposures at a usable frame rate: cap preview shutter, raise ISO to match
+            val pExp = min(m.expNs, 100_000_000L)
+            val pIso = (m.iso.toDouble() * m.expNs / pExp).roundToInt().coerceIn(caps.isoMin, caps.isoMax)
+            b.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_OFF)
+            b.set(CaptureRequest.SENSOR_EXPOSURE_TIME, pExp)
+            b.set(CaptureRequest.SENSOR_SENSITIVITY, pIso)
+            b.set(CaptureRequest.SENSOR_FRAME_DURATION, max(pExp, 33_333_333L))
+            if (m.focus >= 0f) {
+                b.set(CaptureRequest.CONTROL_AF_MODE, CameraMetadata.CONTROL_AF_MODE_OFF)
+                b.set(CaptureRequest.LENS_FOCUS_DISTANCE, m.focus)
+            } else if (!tapFocusActive) {
+                b.set(CaptureRequest.CONTROL_AF_MODE, continuousAf)
+            }
+            b.set(CaptureRequest.CONTROL_AWB_MODE,
+                if (m.wb.awbMode in caps.awbModes) m.wb.awbMode else CameraMetadata.CONTROL_AWB_MODE_AUTO)
+        } else {
+            b.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_ON)
+            b.set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, 0)
+            b.set(CaptureRequest.CONTROL_AWB_MODE, CameraMetadata.CONTROL_AWB_MODE_AUTO)
+            if (!tapFocusActive) b.set(CaptureRequest.CONTROL_AF_MODE, continuousAf)
+        }
+    }
+
+    private fun repeat() {
+        val s = session ?: return
+        val b = previewBuilder ?: return
+        try {
+            s.setRepeatingRequest(b.build(), previewCb, handler)
+        } catch (e: Exception) {
+            Log.w(TAG, "repeat", e)
+        }
+    }
+
+    private val previewCb = object : CameraCaptureSession.CaptureCallback() {
+        override fun onCaptureCompleted(s: CameraCaptureSession, request: CaptureRequest, result: TotalCaptureResult) {
+            val aeOn = result.get(CaptureResult.CONTROL_AE_MODE) != CameraMetadata.CONTROL_AE_MODE_OFF
+            if (aeOn) {
+                result.get(CaptureResult.SENSOR_EXPOSURE_TIME)?.let { aeExpNs = it }
+                result.get(CaptureResult.SENSOR_SENSITIVITY)?.let { aeIso = it }
+            }
+            result.get(CaptureResult.LENS_FOCUS_DISTANCE)?.let { focusDiopters = it }
+            if (result.get(CaptureResult.CONTROL_AWB_MODE) == CameraMetadata.CONTROL_AWB_MODE_AUTO) {
+                result.get(CaptureResult.COLOR_CORRECTION_GAINS)?.let { awbGains = it }
+                result.get(CaptureResult.COLOR_CORRECTION_TRANSFORM)?.let { awbTransform = it }
+            }
+            val faces = result.get(CaptureResult.STATISTICS_FACES)
+            val active = chars?.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE)
+            var ff = 0f
+            if (faces != null && faces.isNotEmpty() && active != null) {
+                val z = max(_ui.value.zoom, 1f)
+                val frame = active.width().toFloat() * active.height() / (z * z)
+                for (f in faces) ff = max(ff, f.bounds.width().toFloat() * f.bounds.height() / frame)
+            }
+            faceFrac = ff
+            val af = result.get(CaptureResult.CONTROL_AF_STATE)
+            val w = afWaiter
+            if (w != null && (af == CameraMetadata.CONTROL_AF_STATE_FOCUSED_LOCKED ||
+                    af == CameraMetadata.CONTROL_AF_STATE_NOT_FOCUSED_LOCKED)) {
+                w.complete(af)
+            }
+            publish()
+        }
+    }
+
+    private fun currentInputs(): Inputs {
+        val caps = _ui.value.caps
+        val dark = stats.mean in 0f..0.3f
+        val clamped = caps != null && (aeIso >= caps.isoMax * 0.9 || (aeExpNs >= fpsMaxExpNs * 0.9 && dark))
+        return Inputs(
+            aeExpNs = aeExpNs, aeIso = aeIso, aeClamped = clamped,
+            shakeRadS = motion.shake, steadySec = motion.steadySeconds(),
+            subjectMotion = stats.motion, faceFrac = faceFrac,
+            clipped = stats.clipped, shadows = stats.shadows, meanLuma = stats.mean,
+            focusDiopters = focusDiopters, zoom = _ui.value.zoom,
+        )
+    }
+
+    private fun publish() {
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastPublish < 250) return
+        lastPublish = now
+        val u = _ui.value
+        val caps = u.caps ?: return
+        val plan = if (u.mode == Mode.SMART) SmartPro.decide(caps, currentInputs()) else u.plan
+        _ui.update { it.copy(plan = plan, histogram = stats.hist, meterEv = stats.meterEv()) }
+    }
+
+    // ---------------------------------------------------------------- capture
+
+    private suspend fun doShoot() {
+        val u = _ui.value
+        val caps = u.caps ?: return
+        val c = chars ?: return
+        val s = session ?: return
+        val dev = device ?: return
+        val jr = jpegReader ?: return
+        val smart = u.mode == Mode.SMART
+        val plan = if (smart) SmartPro.decide(caps, currentInputs()) else null
+
+        // 1) Shake guard: wait (briefly) for a steady moment before firing
+        if (plan != null && !plan.steady) {
+            _ui.update { it.copy(status = "Hold still…") }
+            val end = SystemClock.elapsedRealtime() + 700
+            while (SystemClock.elapsedRealtime() < end && motion.shake > 0.035f) delay(25)
+        }
+
+        // 2) Lock focus (continuous AF / tap focus)
+        val pb = previewBuilder ?: return
+        val afMode = pb.get(CaptureRequest.CONTROL_AF_MODE) ?: CameraMetadata.CONTROL_AF_MODE_OFF
+        if (afMode != CameraMetadata.CONTROL_AF_MODE_OFF && !tapFocusActive) {
+            val w = CompletableDeferred<Int>()
+            afWaiter = w
+            pb.set(CaptureRequest.CONTROL_AF_TRIGGER, CameraMetadata.CONTROL_AF_TRIGGER_START)
+            s.capture(pb.build(), previewCb, handler)
+            pb.set(CaptureRequest.CONTROL_AF_TRIGGER, CameraMetadata.CONTROL_AF_TRIGGER_IDLE)
+            withTimeoutOrNull(1200) { w.await() }
+            afWaiter = null
+        }
+
+        // 3) Build the still request with custom settings
+        while (jpegs.tryReceive().isSuccess) { /* drop stale */ }
+        while (true) { raws.tryReceive().getOrNull()?.close() ?: break }
+
+        val b = dev.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE)
+        b.addTarget(jr.surface)
+        rawReader?.let { b.addTarget(it.surface) }
+        b.set(CaptureRequest.CONTROL_MODE, CameraMetadata.CONTROL_MODE_AUTO)
+        b.set(CaptureRequest.CONTROL_AF_MODE, afMode)
+        pb.get(CaptureRequest.CONTROL_AF_REGIONS)?.let { b.set(CaptureRequest.CONTROL_AF_REGIONS, it) }
+        pb.get(CaptureRequest.CONTROL_AE_REGIONS)?.let { b.set(CaptureRequest.CONTROL_AE_REGIONS, it) }
+        pb.get(CaptureRequest.LENS_FOCUS_DISTANCE)?.let {
+            if (afMode == CameraMetadata.CONTROL_AF_MODE_OFF) b.set(CaptureRequest.LENS_FOCUS_DISTANCE, it)
+        }
+        if (Build.VERSION.SDK_INT >= 30 && u.zoomSteps.size > 1) b.set(CaptureRequest.CONTROL_ZOOM_RATIO, u.zoom)
+        val orientation = jpegOrientation(c)
+        b.set(CaptureRequest.JPEG_ORIENTATION, orientation)
+        b.set(CaptureRequest.JPEG_QUALITY, 97.toByte())
+        if (caps.hasOis) b.set(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE, CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON)
+        if (caps.faceMode != CameraMetadata.STATISTICS_FACE_DETECT_MODE_OFF) b.set(CaptureRequest.STATISTICS_FACE_DETECT_MODE, caps.faceMode)
+
+        // Best-quality processing
+        if (caps.nrHq) b.set(CaptureRequest.NOISE_REDUCTION_MODE, CameraMetadata.NOISE_REDUCTION_MODE_HIGH_QUALITY)
+        if (caps.aberrationHq) b.set(CaptureRequest.COLOR_CORRECTION_ABERRATION_MODE, CameraMetadata.COLOR_CORRECTION_ABERRATION_MODE_HIGH_QUALITY)
+        if (caps.tonemapHq) b.set(CaptureRequest.TONEMAP_MODE, CameraMetadata.TONEMAP_MODE_HIGH_QUALITY)
+        val sharpen = plan?.sharpen ?: true
+        when {
+            sharpen && caps.edgeHq -> b.set(CaptureRequest.EDGE_MODE, CameraMetadata.EDGE_MODE_HIGH_QUALITY)
+            !sharpen && caps.edgeOff -> b.set(CaptureRequest.EDGE_MODE, CameraMetadata.EDGE_MODE_OFF)
+            !sharpen -> b.set(CaptureRequest.EDGE_MODE, CameraMetadata.EDGE_MODE_FAST)
+        }
+
+        var expNs = 0L
+        if (plan != null && caps.manualSensor) {
+            expNs = plan.expNs
+            b.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_OFF)
+            b.set(CaptureRequest.SENSOR_EXPOSURE_TIME, plan.expNs)
+            b.set(CaptureRequest.SENSOR_SENSITIVITY, plan.iso)
+            b.set(CaptureRequest.SENSOR_FRAME_DURATION, max(plan.expNs, jpegMinFrameNs))
+            val g = awbGains; val t = awbTransform
+            if (plan.warmth != 0f && caps.manualPost && g != null && t != null) {
+                val w = plan.warmth
+                b.set(CaptureRequest.CONTROL_AWB_MODE, CameraMetadata.CONTROL_AWB_MODE_OFF)
+                b.set(CaptureRequest.COLOR_CORRECTION_MODE, CameraMetadata.COLOR_CORRECTION_MODE_TRANSFORM_MATRIX)
+                b.set(CaptureRequest.COLOR_CORRECTION_GAINS,
+                    RggbChannelVector(g.red * (1 + w), g.greenEven, g.greenOdd, g.blue * (1 - w)))
+                b.set(CaptureRequest.COLOR_CORRECTION_TRANSFORM, t)
+            } else {
+                b.set(CaptureRequest.CONTROL_AWB_MODE, CameraMetadata.CONTROL_AWB_MODE_AUTO)
+            }
+            if (plan.shadowLift > 0f && caps.curvePoints >= 16) {
+                val curve = SmartPro.toneCurve(plan.shadowLift, min(caps.curvePoints, 32))
+                b.set(CaptureRequest.TONEMAP_MODE, CameraMetadata.TONEMAP_MODE_CONTRAST_CURVE)
+                b.set(CaptureRequest.TONEMAP_CURVE, TonemapCurve(curve, curve.copyOf(), curve.copyOf()))
+            }
+        } else if (plan != null) {
+            // No manual sensor control on this phone: steer its auto-exposure instead
+            b.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_ON)
+            val comp = if (caps.compStep > 0f) (plan.evBias / caps.compStep).roundToInt() else 0
+            b.set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, comp.coerceIn(caps.compMin, caps.compMax))
+            b.set(CaptureRequest.CONTROL_AWB_MODE, CameraMetadata.CONTROL_AWB_MODE_AUTO)
+        } else {
+            // Manual mode: exactly what you dialled in (full shutter, not the preview's capped one)
+            val m = u.manual
+            expNs = m.expNs
+            b.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_OFF)
+            b.set(CaptureRequest.SENSOR_EXPOSURE_TIME, m.expNs)
+            b.set(CaptureRequest.SENSOR_SENSITIVITY, m.iso)
+            b.set(CaptureRequest.SENSOR_FRAME_DURATION, max(m.expNs, jpegMinFrameNs))
+            b.set(CaptureRequest.CONTROL_AWB_MODE,
+                if (m.wb.awbMode in caps.awbModes) m.wb.awbMode else CameraMetadata.CONTROL_AWB_MODE_AUTO)
+            b.set(CaptureRequest.EDGE_MODE,
+                if (m.iso <= 1600 && caps.edgeHq) CameraMetadata.EDGE_MODE_HIGH_QUALITY else CameraMetadata.EDGE_MODE_FAST)
+        }
+
+        // 4) Fire: a burst of 3 (keep the sharpest) or one frame
+        val n = if (rawReader != null || !u.bestOf3) 1 else (plan?.bestOf ?: 1)
+        val results = Channel<TotalCaptureResult>(Channel.UNLIMITED)
+        val failed = CompletableDeferred<Int>()
+        val cb = object : CameraCaptureSession.CaptureCallback() {
+            override fun onCaptureCompleted(s: CameraCaptureSession, r: CaptureRequest, result: TotalCaptureResult) {
+                results.trySend(result)
+            }
+            override fun onCaptureFailed(s: CameraCaptureSession, r: CaptureRequest, f: CaptureFailure) {
+                failed.complete(f.reason)
+            }
+        }
+        _ui.update { it.copy(status = if (n > 1) "Shooting 3, keeping the sharpest…" else "Shooting…") }
+        val req = b.build()
+        if (n == 1) s.capture(req, cb, handler) else s.captureBurst(List(n) { req }, cb, handler)
+        val timeout = expNs * n / 1_000_000L + 8000
+        val frames = withTimeout(timeout) {
+            List(n) {
+                if (failed.isCompleted) error("camera dropped the frame")
+                jpegs.receive()
+            }
+        }
+
+        val best = if (frames.size == 1) frames[0] else withContext(Dispatchers.Default) {
+            frames.maxBy { Saver.sharpness(it) }
+        }
+        val name = "ProShot_" + SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+        val uri = withContext(Dispatchers.IO) { Saver.saveJpeg(ctx, best, "$name.jpg") }
+
+        var rawSaved = false
+        if (rawReader != null) {
+            val img = withTimeoutOrNull(timeout) { raws.receive() }
+            val res = withTimeoutOrNull(timeout) { results.receive() }
+            if (img != null && res != null) {
+                try {
+                    withContext(Dispatchers.IO) { Saver.saveDng(ctx, c, res, img, orientation, "$name.dng") }
+                    rawSaved = true
+                } finally {
+                    img.close()
+                }
+            } else img?.close()
+        }
+        val thumb = withContext(Dispatchers.Default) { Saver.thumbnail(best) }
+        val msg = when {
+            uri == null -> "Couldn't save the photo"
+            rawSaved -> "Saved JPEG + RAW (DNG)"
+            n > 1 -> "Saved the sharpest of $n"
+            else -> "Saved"
+        }
+        _ui.update { it.copy(thumb = thumb ?: it.thumb, lastUri = uri ?: it.lastUri, status = msg) }
+    }
+
+    private fun restorePreview() {
+        val s = session ?: return
+        val pb = previewBuilder ?: return
+        try {
+            if (!tapFocusActive) {
+                pb.set(CaptureRequest.CONTROL_AF_TRIGGER, CameraMetadata.CONTROL_AF_TRIGGER_CANCEL)
+                s.capture(pb.build(), previewCb, handler)
+                pb.set(CaptureRequest.CONTROL_AF_TRIGGER, CameraMetadata.CONTROL_AF_TRIGGER_IDLE)
+            }
+        } catch (_: Exception) {}
+        repeat()
+    }
+
+    private fun jpegOrientation(c: CameraCharacteristics): Int {
+        val so = c.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90
+        var d = deviceOrientation
+        if (_ui.value.front) d = -d
+        return (so + d + 360) % 360
+    }
+
+    // ---------------------------------------------------------------- capabilities
+
+    private fun readCaps(c: CameraCharacteristics): Caps {
+        val capsArr = c.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES) ?: intArrayOf()
+        val level = c.get(CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL)
+            ?: CameraMetadata.INFO_SUPPORTED_HARDWARE_LEVEL_LEGACY
+        val legacy = level == CameraMetadata.INFO_SUPPORTED_HARDWARE_LEVEL_LEGACY
+        val manualSensor = !legacy && CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR in capsArr
+        val manualPost = !legacy && CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_POST_PROCESSING in capsArr
+        val isoR: Range<Int> = c.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE) ?: Range(100, 1600)
+        val expR: Range<Long> = c.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE) ?: Range(100_000L, 100_000_000L)
+        val maxFrame = c.get(CameraCharacteristics.SENSOR_INFO_MAX_FRAME_DURATION) ?: expR.upper
+        val ap = c.get(CameraCharacteristics.LENS_INFO_AVAILABLE_APERTURES)?.firstOrNull() ?: 1.8f
+        val focal = c.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)?.firstOrNull() ?: 4.5f
+        val phys = c.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE) ?: SizeF(5.6f, 4.2f)
+        val px = c.get(CameraCharacteristics.SENSOR_INFO_PIXEL_ARRAY_SIZE) ?: Size(4000, 3000)
+        val pitch = phys.width / px.width.coerceAtLeast(1)
+        val diag = hypot(phys.width, phys.height).coerceAtLeast(1f)
+        val ois = c.get(CameraCharacteristics.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION)
+            ?.contains(CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON) == true
+        val minFocus = c.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE) ?: 0f
+        val map = c.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+        val raw = CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_RAW in capsArr &&
+            (map?.getOutputSizes(ImageFormat.RAW_SENSOR)?.isNotEmpty() == true)
+        val tone = c.get(CameraCharacteristics.TONEMAP_AVAILABLE_TONE_MAP_MODES) ?: intArrayOf()
+        val curvePts = if (manualPost && CameraMetadata.TONEMAP_MODE_CONTRAST_CURVE in tone)
+            (c.get(CameraCharacteristics.TONEMAP_MAX_CURVE_POINTS) ?: 0) else 0
+        val nr = c.get(CameraCharacteristics.NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES) ?: intArrayOf()
+        val edge = c.get(CameraCharacteristics.EDGE_AVAILABLE_EDGE_MODES) ?: intArrayOf()
+        val ab = c.get(CameraCharacteristics.COLOR_CORRECTION_AVAILABLE_ABERRATION_MODES) ?: intArrayOf()
+        val faceModes = c.get(CameraCharacteristics.STATISTICS_INFO_AVAILABLE_FACE_DETECT_MODES) ?: intArrayOf()
+        val faceMode = when {
+            CameraMetadata.STATISTICS_FACE_DETECT_MODE_SIMPLE in faceModes -> CameraMetadata.STATISTICS_FACE_DETECT_MODE_SIMPLE
+            CameraMetadata.STATISTICS_FACE_DETECT_MODE_FULL in faceModes -> CameraMetadata.STATISTICS_FACE_DETECT_MODE_FULL
+            else -> CameraMetadata.STATISTICS_FACE_DETECT_MODE_OFF
+        }
+        val awb = c.get(CameraCharacteristics.CONTROL_AWB_AVAILABLE_MODES)?.toList() ?: listOf(CameraMetadata.CONTROL_AWB_MODE_AUTO)
+        val compR: Range<Int> = c.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_RANGE) ?: Range(0, 0)
+        val compStep = c.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_STEP)?.toFloat() ?: 0f
+        val af = c.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES) ?: intArrayOf()
+        val levelName = when (level) {
+            CameraMetadata.INFO_SUPPORTED_HARDWARE_LEVEL_LEGACY -> "Legacy"
+            CameraMetadata.INFO_SUPPORTED_HARDWARE_LEVEL_LIMITED -> "Limited"
+            CameraMetadata.INFO_SUPPORTED_HARDWARE_LEVEL_FULL -> "Full"
+            CameraMetadata.INFO_SUPPORTED_HARDWARE_LEVEL_3 -> "Level 3"
+            else -> "External"
+        }
+        return Caps(
+            manualSensor = manualSensor,
+            manualPost = manualPost,
+            isoMin = isoR.lower,
+            isoMax = isoR.upper,
+            expMinNs = expR.lower,
+            expMaxNs = min(expR.upper, maxFrame),
+            aperture = ap,
+            focalMm = focal,
+            eqFocalMm = focal * 43.27f / diag,
+            pixelPitchMm = pitch,
+            hasOis = ois,
+            minFocusDiopters = minFocus,
+            raw = raw,
+            curvePoints = curvePts,
+            nrHq = CameraMetadata.NOISE_REDUCTION_MODE_HIGH_QUALITY in nr,
+            edgeHq = CameraMetadata.EDGE_MODE_HIGH_QUALITY in edge,
+            edgeOff = CameraMetadata.EDGE_MODE_OFF in edge,
+            aberrationHq = CameraMetadata.COLOR_CORRECTION_ABERRATION_MODE_HIGH_QUALITY in ab,
+            tonemapHq = CameraMetadata.TONEMAP_MODE_HIGH_QUALITY in tone,
+            faceMode = faceMode,
+            awbModes = awb,
+            compMin = compR.lower,
+            compMax = compR.upper,
+            compStep = compStep,
+            afContinuous = CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_PICTURE in af,
+            maxAfRegions = c.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AF) ?: 0,
+            maxAeRegions = c.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AE) ?: 0,
+            level = levelName,
+        )
+    }
+
+    private fun zoomSteps(c: CameraCharacteristics): List<Float> {
+        if (Build.VERSION.SDK_INT < 30) return listOf(1f)
+        val r = c.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE) ?: return listOf(1f)
+        if (r.upper <= 1.01f && r.lower >= 0.99f) return listOf(1f)
+        val out = mutableListOf<Float>()
+        if (r.lower < 0.95f) out += ((r.lower * 10).roundToInt() / 10f).coerceAtLeast(r.lower)
+        out += 1f
+        for (z in listOf(2f, 3f, 5f, 10f)) if (z <= r.upper + 0.01f) out += z
+        return out.distinct()
+    }
+
+    private fun pick43(sizes: Array<Size>?, maxW: Int, largest: Boolean, minW: Int = 0): Size {
+        val all = sizes?.toList().orEmpty()
+        if (all.isEmpty()) return Size(1280, 960)
+        val ok = all.filter { it.width * 3 == it.height * 4 && it.width <= maxW && it.width >= minW }
+            .ifEmpty { all.filter { it.width <= maxW && it.width >= minW } }
+            .ifEmpty { all }
+        return if (largest) ok.maxBy { it.width.toLong() * it.height } else ok.minBy { it.width.toLong() * it.height }
+    }
+
+    companion object { private const val TAG = "ProShot" }
+}

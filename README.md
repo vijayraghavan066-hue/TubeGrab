@@ -76,6 +76,7 @@ This repo now holds several of Vj's apps. Each folder is its own app with its ow
 | `spellbee/` | 🐝 Spell Bee Champ | `SpellBeeChamp-release.apk` |
 | `gate/` | 🚪 Gate Remote | `GateRemote-release.apk` |
 | `tidy/` | 🧹 Phone Tidy | `PhoneTidy-release.apk` |
+| `proshot/` | 📷 ProShot | `ProShot-release.apk` |
 
 ## 🐝 Spell Bee Champ
 Kids' spelling bee trainer that works like the real competition.
@@ -151,6 +152,32 @@ files, other files and Android system.
 
 **Privacy (1.2):** no analytics, ads, or third-party AI/tracking code (ML Kit was removed). The app's only network use is
 the manual update check to GitHub, and the in-app **Network activity** list shows every connection it has made.
+
+## 📷 ProShot
+A camera that picks its own **custom** pro settings for each shot instead of the phone's default auto. Android 10+.
+Photos go to `Pictures/ProShot`; nothing is uploaded, no analytics. The only network use is the manual "Check for update".
+
+**Smart Pro mode** reads the scene ~4 times a second and decides:
+- **Scene:** night (handheld / steady), low light, backlit, portrait (face found), action (moving subject),
+  bright landscape, close-up or standard.
+- **Shutter:** the slowest speed that stays sharp, worked out from the gyroscope's hand-shake reading, the lens
+  focal length and pixel size (and lens stabiliser). Faster for moving subjects (1/500–1/1000) and faces (1/125).
+  On a tripod or table it allows long exposures (up to 2 s).
+- **ISO:** the lowest that reaches the right brightness, so noise stays down; capped at 3200 except at night.
+- **Exposure bias:** −0.7 EV for backlit skies, −0.3/−0.5 EV at night, +0.3 EV for dark faces.
+- **Colour & tone (phones that allow it):** slightly warmer for portraits, cooler under orange street lights,
+  and a custom tone curve that lifts shadows in backlit and dark scenes.
+- **Processing:** high-quality noise reduction, lens-aberration and tone mapping; sharpening switched off above ISO 1600.
+- **Shake guard + ×3:** waits up to 0.7 s for a steady moment, shoots a burst of 3 and keeps the sharpest frame.
+- Tap the scene card to see **why** each setting was chosen.
+
+**Manual mode:** ISO, shutter (up to 4 s), manual focus and white-balance presets, with a live light meter.
+It starts from Smart Pro's last choice so you can fine-tune it.
+
+**Also:** tap to focus + expose (double-tap to reset), RAW (DNG) + JPEG on phones that support it, live histogram,
+rule-of-thirds grid, 0.5×–10× zoom steps (Android 11+), front/back camera, and a "This camera" panel (ⓘ) showing what
+the phone's camera hardware allows. Phones without manual camera control still get Smart Pro's scene picks through
+exposure compensation and high-quality processing.
 
 ## 🔐 Signing key
 All apps in this repo are signed with one private key that lives **only** in the repo's encrypted secrets
