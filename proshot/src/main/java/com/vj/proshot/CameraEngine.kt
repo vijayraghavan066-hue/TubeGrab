@@ -372,6 +372,10 @@ class CameraEngine(private val ctx: Context) {
 
     // ---------------------------------------------------------------- ProShot Lab
 
+    fun stopLab() {
+        labJob?.cancel()
+    }
+
     private data class TestStep(val name: String, val apply: suspend () -> Unit)
 
     /**
