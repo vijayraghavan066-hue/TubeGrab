@@ -85,6 +85,7 @@ import com.vj.tubegrab.DlState
 import com.vj.tubegrab.DlStatus
 import com.vj.tubegrab.DownloadCenter
 import com.vj.tubegrab.EchoCast
+import com.vj.tubegrab.Engine
 import com.vj.tubegrab.EngineStatus
 import com.vj.tubegrab.MainViewModel
 import com.vj.tubegrab.SOURCE_ARCHIVE
@@ -771,7 +772,8 @@ private fun DownloadsTab(engine: EngineStatus, onUpdateEngine: () -> Unit, onChe
         ) {
             val v = (engine as? EngineStatus.Ready)?.version
             Text(
-                "App ${Updater.currentVersionName(context)}\nEngine: yt-dlp ${v ?: "…"}",
+                "App ${Updater.currentVersionName(context)}\nEngine: yt-dlp ${v ?: "…"} · JS solver: " +
+                    if (Engine.jsEngine(context) != null) "QuickJS ✓" else "missing (YouTube may not play)",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.weight(1f),

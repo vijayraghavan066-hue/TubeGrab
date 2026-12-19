@@ -90,6 +90,22 @@ object Engine {
         status.first { it !is EngineStatus.Updating }
     }
 
+    /**
+     * YouTube now scrambles its stream links with JavaScript puzzles; yt-dlp needs a real JS
+     * engine to solve them, otherwise links come back missing or blocked (HTTP 403) and videos
+     * won't stream. The APK carries QuickJS as libqjs.so (built by the GitHub Action).
+     */
+    fun jsEngine(context: Context): File? =
+        File(context.applicationInfo.nativeLibraryDir, "libqjs.so").takeIf { it.canExecute() }
+
+    /** Options every YouTube extraction needs: the JS engine + yt-dlp's solver script. */
+    private fun YoutubeDLRequest.withJs(context: Context) = apply {
+        jsEngine(context)?.let { addOption("--js-runtimes", "quickjs:${it.absolutePath}") }
+        // The solver script ships inside yt-dlp; if a build lacks it, fetch it from yt-dlp's GitHub once
+        addOption("--remote-components", "ejs:github")
+        addOption("--cache-dir", File(context.cacheDir, "yt-dlp").absolutePath)
+    }
+
     fun looksLikeUrl(text: String): Boolean {
         val t = text.trim()
         return t.startsWith("http://") || t.startsWith("https://") ||
@@ -306,7 +322,7 @@ object Engine {
         val dir = workDir(context, key).apply { mkdirs() }
         val partsDir = File(dir, "parts")
 
-        val req = YoutubeDLRequest(item.url).apply {
+        val req = YoutubeDLRequest(item.url).withJs(context).apply {
             addOption("--no-playlist")
             // An Archive item can hold several files (parts, trailers); take the first one
             if (item.source != SOURCE_YOUTUBE) addOption("--playlist-items", "1")
@@ -390,7 +406,7 @@ object Engine {
      */
     suspend fun streamUrl(context: Context, item: VideoItem): String = withContext(Dispatchers.IO) {
         awaitIdle(context)
-        val req = YoutubeDLRequest(item.url).apply {
+        val req = YoutubeDLRequest(item.url).withJs(context).apply {
             addOption("-f", "140/bestaudio[ext=m4a]/bestaudio[acodec^=mp4a]/bestaudio[ext=mp3]/best[ext=mp4]")
             addOption("--get-url")
             addOption("--force-ipv4")
@@ -405,24 +421,26 @@ object Engine {
     /**
      * Direct stream link(s) for playing [item] inside TubeGrab (no download, no ads).
      * [height] 0 = audio only. YouTube serves HD as separate video + audio streams, so this can
-     * return two streams that the player merges.
+     * return two streams that the player merges. [safe] = fallback after a failed attempt: one
+     * combined video+sound stream (YouTube: 360p), which works when the HD streams are blocked.
      */
-    suspend fun playStreams(context: Context, item: VideoItem, height: Int): List<PlayStream> =
+    suspend fun playStreams(context: Context, item: VideoItem, height: Int, safe: Boolean = false): List<PlayStream> =
         withContext(Dispatchers.IO) {
             awaitIdle(context)
-            val fmt = if (height <= 0) "ba[ext=m4a]/ba/b"
-            else "bv*[height<=$height][vcodec^=avc1]+ba[ext=m4a]/bv*[height<=$height]+ba/b[height<=$height]/b"
-            val req = YoutubeDLRequest(item.url).apply {
-                addOption("-f", fmt)
-                addOption("-j")
-                addOption("--no-playlist")
-                if (item.source != SOURCE_YOUTUBE) addOption("--playlist-items", "1")
-                addOption("--no-warnings")
+            val fmt = when {
+                height <= 0 && safe -> "18/b[acodec!=none]"
+                height <= 0 -> "ba[ext=m4a]/ba/b"
+                safe -> "18/b[vcodec!=none][acodec!=none]/b"
+                else -> "bv*[height<=$height][vcodec^=avc1]+ba[ext=m4a]/bv*[height<=$height]+ba/b[height<=$height]/b"
             }
-            val out = YoutubeDL.getInstance().execute(req).out
-            val line = out.lines().map { it.trim() }.firstOrNull { it.startsWith("{") }
-                ?: error("Couldn't find a playable stream")
-            val root = JSONObject(line)
+            val out = try {
+                runJson(context, item, fmt)
+            } catch (e: Exception) {
+                // Asked-for quality not offered: take whatever plays
+                if (safe) throw e
+                runJson(context, item, "b/bv*+ba")
+            }
+            val root = JSONObject(out)
             val picked = root.optJSONArray("requested_formats")
                 ?.let { arr -> (0 until arr.length()).mapNotNull { arr.optJSONObject(it) } }
                 ?.takeIf { it.isNotEmpty() }
@@ -443,6 +461,46 @@ object Engine {
             }.ifEmpty { error("Couldn't find a playable stream") }
         }
 
+    private fun runJson(context: Context, item: VideoItem, fmt: String): String {
+        val req = YoutubeDLRequest(item.url).withJs(context).apply {
+            addOption("-f", fmt)
+            addOption("-j")
+            addOption("--no-playlist")
+            if (item.source != SOURCE_YOUTUBE) addOption("--playlist-items", "1")
+            addOption("--no-warnings")
+        }
+        val out = YoutubeDL.getInstance().execute(req).out
+        return out.lines().map { it.trim() }.firstOrNull { it.startsWith("{") }
+            ?: error("Couldn't find a playable stream")
+    }
+
+    /**
+     * "Up next" videos similar to [item], like YouTube's autoplay. For YouTube this is the video's
+     * Mix (the radio playlist YouTube itself builds from it); if that's empty, a search on its title.
+     */
+    suspend fun related(context: Context, item: VideoItem, max: Int = 25): List<VideoItem> =
+        withContext(Dispatchers.IO) {
+            val found = if (item.source == SOURCE_YOUTUBE) {
+                runCatching {
+                    awaitIdle(context)
+                    val req = YoutubeDLRequest("https://www.youtube.com/watch?v=${item.id}&list=RD${item.id}").apply {
+                        addOption("--flat-playlist")
+                        addOption("--dump-single-json")
+                        addOption("--playlist-end", (max + 1).toString())
+                        addOption("--no-warnings")
+                    }
+                    parse(YoutubeDL.getInstance().execute(req).out)
+                }.getOrDefault(emptyList()).filter { it.id != item.id }
+            } else emptyList()
+            if (found.size >= 3) return@withContext found.take(max)
+            // Fallback: search by the first words of the title
+            val q = item.title.split(Regex("[\\s|\\-–:(\\[]+")).filter { it.length > 1 }.take(6).joinToString(" ")
+            val more = runCatching {
+                if (item.source == SOURCE_YOUTUBE) search(context, q, max) else searchOtherSites(q)
+            }.getOrDefault(emptyList())
+            (found + more).filter { it.id != item.id }.distinctBy { it.id }.take(max)
+        }
+
     /** One link a Chromecast can play by itself (video + sound together). */
     data class CastStream(val url: String, val contentType: String, val label: String)
 
@@ -453,7 +511,7 @@ object Engine {
      */
     suspend fun castStream(context: Context, item: VideoItem): CastStream = withContext(Dispatchers.IO) {
         awaitIdle(context)
-        val req = YoutubeDLRequest(item.url).apply {
+        val req = YoutubeDLRequest(item.url).withJs(context).apply {
             addOption(
                 "-f",
                 "b[protocol^=m3u8][height<=1080][vcodec!=none][acodec!=none]/" +

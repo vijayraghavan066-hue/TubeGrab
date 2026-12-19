@@ -32,6 +32,25 @@ jobs:
           echo "$SIGNING_KEY_B64" | base64 -d > "$RUNNER_TEMP/vjapps.jks"
           echo "VJ_KEYSTORE=$RUNNER_TEMP/vjapps.jks" >> "$GITHUB_ENV"
 
+      # YouTube scrambles stream links with JavaScript; yt-dlp solves it with a JS engine.
+      # Build QuickJS for each phone CPU type and ship it inside TubeGrab as libqjs.so
+      - name: Build QuickJS for TubeGrab
+        run: |
+          git clone -q --depth 1 --branch v0.18.0 https://github.com/quickjs-ng/quickjs "$RUNNER_TEMP/qjs"
+          NDK="${ANDROID_NDK_LATEST_HOME:-$ANDROID_NDK_HOME}"
+          TC="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          cd "$RUNNER_TEMP/qjs"
+          for pair in arm64-v8a:aarch64-linux-android24 armeabi-v7a:armv7a-linux-androideabi24 x86_64:x86_64-linux-android24; do
+            abi="${pair%%:*}"; target="${pair#*:}"
+            out="$GITHUB_WORKSPACE/app/src/main/jniLibs/$abi"
+            mkdir -p "$out"
+            "$TC/clang" --target="$target" -O2 -fPIE -pie -D_GNU_SOURCE -DQJS_BUILD_LIBC -I. \
+              -o "$out/libqjs.so" qjs.c gen/repl.c gen/standalone.c \
+              quickjs.c quickjs-libc.c libregexp.c libunicode.c dtoa.c -lm -ldl
+            "$TC/llvm-strip" "$out/libqjs.so"
+            ls -la "$out/libqjs.so"
+          done
+
       - name: Build APKs
         env:
           VJ_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}

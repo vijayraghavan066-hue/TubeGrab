@@ -10,3 +10,6 @@ captures/
 # Signing keys live in GitHub secrets, never in the repo
 *.jks
 *.keystore
+
+# QuickJS for TubeGrab is compiled by the GitHub Action (build.yml), not stored here
+app/src/main/jniLibs/

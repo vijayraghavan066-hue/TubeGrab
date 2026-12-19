@@ -19,7 +19,7 @@ class PlaybackService : MediaSessionService() {
             Intent(this, PlayerActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
-        session = MediaSession.Builder(this, Playback.player(this))
+        session = MediaSession.Builder(this, Playback.sessionPlayer(this))
             .setSessionActivity(openPlayer)
             .build()
     }

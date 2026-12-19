@@ -16,6 +16,11 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.annotation.OptIn
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
+import androidx.compose.material3.Switch
+import com.vj.tubegrab.VideoItem
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -223,6 +228,7 @@ class PlayerActivity : ComponentActivity() {
                         item?.let { TvCast.status[it.id] }?.let { st ->
                             Text(st, color = Color.White.copy(alpha = 0.8f), style = MaterialTheme.typography.bodySmall)
                         }
+                        UpNextSection()
                         Spacer(Modifier.height(12.dp))
                         Text(
                             "Keeps playing when you leave the app or lock the screen — use the notification to pause. " +
@@ -282,6 +288,84 @@ class PlayerActivity : ComponentActivity() {
                     TextButton(onClick = { Playback.retry(this@PlayerActivity) }) { Text("Retry") }
                 }
             }
+            val next = Playback.nextItem
+            if (Playback.countdown >= 0 && next != null && !inPip) {
+                Column(
+                    Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.8f)).padding(16.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
+                ) {
+                    Text("Up next in ${Playback.countdown}", color = Color.White.copy(alpha = 0.8f), style = MaterialTheme.typography.bodyMedium)
+                    Text(
+                        next.title, color = Color.White, style = MaterialTheme.typography.titleSmall,
+                        maxLines = 2, overflow = TextOverflow.Ellipsis,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        OutlinedButton(onClick = { Playback.cancelCountdown() }) { Text("Cancel", color = Color.White) }
+                        FilledTonalButton(onClick = { Playback.playNext(this@PlayerActivity) }) { Text("Play now") }
+                    }
+                }
+            }
+        }
+    }
+
+    /** Autoplay switch + the list of similar videos that play next, like YouTube. */
+    @Composable
+    private fun UpNextSection() {
+        val cur = Playback.current ?: return
+        Spacer(Modifier.height(20.dp))
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text("Up next", color = Color.White, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+            Text("Autoplay", color = Color.White.copy(alpha = 0.8f), style = MaterialTheme.typography.bodyMedium)
+            Spacer(Modifier.width(8.dp))
+            Switch(checked = Playback.autoplay, onCheckedChange = { Playback.setAutoplay(this@PlayerActivity, it) })
+        }
+        val list = Playback.upNext.filter { it.id != cur.id }
+        val next = Playback.nextItem
+        when {
+            list.isEmpty() && Playback.upNextLoading -> Text(
+                "Finding similar videos…", color = Color.White.copy(alpha = 0.6f), style = MaterialTheme.typography.bodySmall,
+            )
+            list.isEmpty() -> Text(
+                "No similar videos found.", color = Color.White.copy(alpha = 0.6f), style = MaterialTheme.typography.bodySmall,
+            )
+        }
+        list.forEach { v -> UpNextRow(v, isNext = v.id == next?.id) }
+    }
+
+    @Composable
+    private fun UpNextRow(v: VideoItem, isNext: Boolean) {
+        Row(
+            Modifier.fillMaxWidth()
+                .clickable { Playback.playFromUpNext(this@PlayerActivity, v) }
+                .padding(vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box {
+                AsyncImage(
+                    model = v.thumbnail, contentDescription = null, contentScale = ContentScale.Crop,
+                    modifier = Modifier.width(120.dp).aspectRatio(16f / 9f).clip(RoundedCornerShape(6.dp)),
+                )
+                val d = formatDuration(v.durationSec)
+                if (d.isNotEmpty()) {
+                    Text(
+                        d, color = Color.White, style = MaterialTheme.typography.labelSmall,
+                        modifier = Modifier.align(Alignment.BottomEnd).padding(4.dp)
+                            .background(Color.Black.copy(alpha = 0.75f)).padding(horizontal = 3.dp),
+                    )
+                }
+            }
+            Spacer(Modifier.width(10.dp))
+            Column(Modifier.weight(1f)) {
+                if (isNext && Playback.autoplay) {
+                    Text("Plays next", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelSmall)
+                }
+                Text(v.title, color = Color.White, style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                if (v.channel.isNotBlank()) {
+                    Text(v.channel, color = Color.White.copy(alpha = 0.6f), style = MaterialTheme.typography.bodySmall, maxLines = 1)
+                }
+            }
         }
     }
 
@@ -328,17 +412,24 @@ class PlayerActivity : ComponentActivity() {
                 horizontalArrangement = Arrangement.Center,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                TextButton(onClick = { Playback.playPrevious(this@PlayerActivity) }, enabled = Playback.hasPrevious) {
+                    Text("⏮", color = if (Playback.hasPrevious) Color.White else Color.White.copy(alpha = 0.3f), style = MaterialTheme.typography.titleLarge)
+                }
                 TextButton(onClick = { p.seekTo((p.currentPosition - 10_000).coerceAtLeast(0)) }) {
                     Text("⏪ 10s", color = Color.White, style = MaterialTheme.typography.titleMedium)
                 }
-                Spacer(Modifier.width(16.dp))
+                Spacer(Modifier.width(8.dp))
                 FilledTonalButton(
-                    onClick = { if (playing) p.pause() else { if (p.playbackState == Player.STATE_ENDED) p.seekTo(0); p.play() } },
-                    modifier = Modifier.size(width = 96.dp, height = 56.dp),
+                    onClick = { Playback.cancelCountdown(); if (playing) p.pause() else { if (p.playbackState == Player.STATE_ENDED) p.seekTo(0); p.play() } },
+                    modifier = Modifier.size(width = 80.dp, height = 56.dp),
                 ) { Text(if (playing) "❚❚" else "▶", style = MaterialTheme.typography.titleLarge) }
-                Spacer(Modifier.width(16.dp))
+                Spacer(Modifier.width(8.dp))
                 TextButton(onClick = { p.seekTo(p.currentPosition + 10_000) }) {
                     Text("10s ⏩", color = Color.White, style = MaterialTheme.typography.titleMedium)
+                }
+                val hasNext = Playback.nextItem != null
+                TextButton(onClick = { Playback.playNext(this@PlayerActivity) }, enabled = hasNext) {
+                    Text("⏭", color = if (hasNext) Color.White else Color.White.copy(alpha = 0.3f), style = MaterialTheme.typography.titleLarge)
                 }
             }
         }
