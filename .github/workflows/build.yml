@@ -33,7 +33,7 @@ jobs:
           echo "VJ_KEYSTORE=$RUNNER_TEMP/vjapps.jks" >> "$GITHUB_ENV"
 
       # YouTube scrambles stream links with JavaScript; yt-dlp solves it with a JS engine.
-      # Build QuickJS for each phone CPU type and ship it inside TubeGrab as libqjs.so
+      # Build QuickJS for each phone CPU type and ship it inside TubeGrab as libtgquickjs.so
       - name: Build QuickJS for TubeGrab
         run: |
           git clone -q --depth 1 --branch v0.18.0 https://github.com/quickjs-ng/quickjs "$RUNNER_TEMP/qjs"
@@ -45,10 +45,10 @@ jobs:
             out="$GITHUB_WORKSPACE/app/src/main/jniLibs/$abi"
             mkdir -p "$out"
             "$TC/clang" --target="$target" -O2 -fPIE -pie -D_GNU_SOURCE -DQJS_BUILD_LIBC -I. \
-              -o "$out/libqjs.so" qjs.c gen/repl.c gen/standalone.c \
+              -o "$out/libtgquickjs.so" qjs.c gen/repl.c gen/standalone.c \
               quickjs.c quickjs-libc.c libregexp.c libunicode.c dtoa.c -lm -ldl
-            "$TC/llvm-strip" "$out/libqjs.so"
-            ls -la "$out/libqjs.so"
+            "$TC/llvm-strip" "$out/libtgquickjs.so"
+            ls -la "$out/libtgquickjs.so"
           done
 
       - name: Build APKs

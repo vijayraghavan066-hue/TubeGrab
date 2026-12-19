@@ -93,10 +93,10 @@ object Engine {
     /**
      * YouTube now scrambles its stream links with JavaScript puzzles; yt-dlp needs a real JS
      * engine to solve them, otherwise links come back missing or blocked (HTTP 403) and videos
-     * won't stream. The APK carries QuickJS as libqjs.so (built by the GitHub Action).
+     * won't stream. The APK carries QuickJS as libtgquickjs.so (built by the GitHub Action).
      */
     fun jsEngine(context: Context): File? =
-        File(context.applicationInfo.nativeLibraryDir, "libqjs.so").takeIf { it.canExecute() }
+        File(context.applicationInfo.nativeLibraryDir, "libtgquickjs.so").takeIf { it.canExecute() }
 
     /** Options every YouTube extraction needs: the JS engine + yt-dlp's solver script. */
     private fun YoutubeDLRequest.withJs(context: Context) = apply {
